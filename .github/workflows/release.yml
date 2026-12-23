@@ -41,7 +41,7 @@ jobs:
       - name: Package
         run: |
           asset="btree-${TAG}-x86_64-linux.tar.gz"
-          tar -czf "$asset" btree README.md LICENSE
+          tar -czf "$asset" btree README.md LICENSE CHANGELOG.md
           sha256sum "$asset" > "$asset.sha256"
 
       - name: Publish
