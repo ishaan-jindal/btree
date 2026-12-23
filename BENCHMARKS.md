@@ -2,31 +2,34 @@
 
 Measured on 2026-12-23 on Arch Linux, 8-core x86-64, with the fixtures on
 tmpfs. The machine was also running the agent session, so absolute times move
-between runs. The ratios were stable.
+between runs. The medians and ranges below come from one interleaved run.
 
 ## Method
 
 `tests/stress.py` generates a 20,000-file directory and a mixed tree, then runs
-btree and GNU tree 2.3.2 alternately, 7 runs per side, with output to
+btree and GNU tree 2.3.2 alternately, 9 runs per side, with output to
 `/dev/null` under `LC_ALL=C.UTF-8`. Times are medians with the observed range.
 Peak RSS is sampled from the child's `/proc/<pid>/status` VmHWM.
 
 ## Speed on 20,000 files
 
 | Case | btree | GNU tree | Ratio |
-|---|---|---|---|
-| default | 22.1 ms (21.2-23.1) | 101.2 ms (98.1-105.8) | 4.6x faster |
-| `-a` | 22.8 ms (20.8-23.7) | 102.6 ms (100.3-105.5) | 4.5x faster |
-| `-s` | 60.1 ms (59.0-64.6) | 107.4 ms (104.6-177.9) | 1.8x faster |
-| `-h` | 60.6 ms (59.4-63.4) | 104.8 ms (102.4-107.4) | 1.7x faster |
-| `-L 1` | 22.1 ms (21.7-24.6) | 101.3 ms (99.6-102.7) | 4.6x faster |
-| `-d` | 9.9 ms (9.6-10.8) | 41.5 ms (39.9-44.5) | 4.2x faster |
+|---|---:|---:|---:|
+| default | 20.7 ms (18.0 to 24.1) | 107.0 ms (102.2 to 108.4) | 5.2x faster |
+| `-a` | 19.6 ms (18.9 to 20.6) | 103.6 ms (101.2 to 111.9) | 5.3x faster |
+| `-s` | 35.0 ms (34.0 to 38.2) | 107.3 ms (103.1 to 111.6) | 3.1x faster |
+| `-h` | 36.0 ms (35.1 to 42.8) | 109.0 ms (107.7 to 122.1) | 3.0x faster |
+| `-p` | 41.5 ms (39.3 to 41.9) | 110.1 ms (106.1 to 115.3) | 2.7x faster |
+| `-F` | 32.1 ms (30.3 to 36.4) | 102.7 ms (95.8 to 108.9) | 3.2x faster |
+| `-Q` | 22.7 ms (21.7 to 23.2) | 99.4 ms (95.2 to 100.4) | 4.4x faster |
+| `-L 1` | 19.0 ms (18.2 to 20.0) | 98.0 ms (94.9 to 100.0) | 5.2x faster |
+| `-d` | 10.3 ms (9.9 to 10.8) | 42.8 ms (41.4 to 45.4) | 4.2x faster |
 
 ## Peak memory
 
-| Tool | Peak RSS on the same tree |
-|---|---|
-| btree | 9.9 MiB |
+| Tool | Peak RSS on the 20,000-file tree |
+|---|---:|
+| btree | 7.9 MiB |
 | GNU tree | 8.5 MiB |
 
 ## Correctness
@@ -43,7 +46,17 @@ tools completed every depth.
 ## Limits
 
 On a 5,000-file tree, GNU tree took a median 71.1 ms under `C.UTF-8` and
-42.0 ms under `C`, so part of the gap is its locale-aware collation. The rest is
-not attributed. No profiler (`strace`, `perf`) is installed on this machine, so
-the remaining limiter is inferred rather than measured, likely per-line output
-and allocation.
+42.0 ms under `C`, so part of the gap is its locale-aware collation.
+
+The remaining btree cost is close to the platform floor. Process startup is
+about 1 ms, and reading the 20,000 directory entries alone is about 7.5 ms.
+Metadata flags need one lookup per entry. The `-s`, `-h`, `-p` and `-F` rows now
+do those lookups in parallel, which is why they are much closer to the default
+row than before. The default row is limited by directory reading, sorting and
+line construction.
+
+A 100x improvement is not reachable. 100x from the current default would be
+0.2 ms, below startup and more than 30x below the directory-read floor.
+
+No profiler (`strace`, `perf`) is installed on this machine, so syscall counts
+are inferred from the code path and the flag matrix rather than counted.

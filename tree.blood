@@ -28,7 +28,7 @@ priv struct Listed {
 }
 
 /// Renders every root in order, then the summary when `opts.report`.
-pub fn render_roots(roots: [str], opts: Options, color: bool) -> Rendered needs { std.sys.Fs } {
+pub fn render_roots(roots: [str], opts: Options, color: bool) -> Rendered needs { std.sys.Fs, std.tasks.Tasks } {
     let walk = Walk { lines: [], errors: [], stats: Stats {}, root_dev: 0, visited: [] }
     let first = true
     for root in roots {
@@ -57,7 +57,7 @@ priv fn finish_text(lines: Vec<str>) -> str {
 
 /// Prints one root: recurse for a directory (or a followed symlink to one),
 /// print and count anything else.
-priv fn render_root(root: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs } {
+priv fn render_root(root: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs, std.tasks.Tasks } {
     let shown_root = if opts.quote { quoted(root) } else { root.clone() }
     match stat_result(root) {
         .Ok(st) => {
@@ -96,7 +96,7 @@ priv fn render_root(root: str, opts: Options, color: bool, mut walk: Walk) needs
 }
 
 /// Prints a directory line, then its children when they are allowed and listable.
-priv fn show_dir(path: str, depth: u64, move line: str, prefix: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs } {
+priv fn show_dir(path: str, depth: u64, move line: str, prefix: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs, std.tasks.Tasks } {
     if opts.at_limit(depth) {
         walk.lines.push(line)
         walk.stats.dirs += 1
@@ -123,8 +123,8 @@ priv fn show_dir(path: str, depth: u64, move line: str, prefix: str, opts: Optio
 
 /// Prints each visible child depth first, recursing into directories, and
 /// into symlinked directories for `-l` unless that would loop.
-priv fn walk_entries(dir: str, move entries: Vec<Listed>, depth: u64, prefix: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs } {
-    let kept: Vec<Listed> = []
+priv fn walk_entries(dir: str, move entries: Vec<Listed>, depth: u64, prefix: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs, std.tasks.Tasks } {
+    let kept: Vec<Listed> = Vec.with_capacity(entries.len())
     for e in move entries {
         if e.entry.kind == std.sys.FileKind.Dir && opts.prune && !has_visible(std.path.join(dir, e.entry.name), depth + 1, opts) {
             continue
@@ -133,18 +133,47 @@ priv fn walk_entries(dir: str, move entries: Vec<Listed>, depth: u64, prefix: st
     }
     let total = kept.len()
     let index: u64 = 0
+    let branch_plain = branch_prefix(prefix, false, opts)
+    let branch_last = branch_prefix(prefix, true, opts)
+    let parallel_stats = kept.len() >= 256 && (size_wanted(opts) || color || opts.permissions || opts.classify || opts.one_file_system)
+    let stat_paths: Vec<str> = Vec.with_capacity(kept.len())
+    if parallel_stats {
+        for i in 0..kept.len() {
+            let listed = kept[i]
+            let is_dir = listed.entry.kind == std.sys.FileKind.Dir
+            let want = listed.stat.is_none() && (size_wanted(opts) || color || opts.permissions || opts.classify || (opts.one_file_system && is_dir))
+            if want {
+                stat_paths.push(std.path.join(dir, listed.entry.name))
+            } else {
+                stat_paths.push("")
+            }
+        }
+    }
+    let stats: Vec<Option<std.sys.Stat>> = if parallel_stats {
+        std.tasks.par_map_dynamic(stat_paths.view_of(), 256) { path =>
+            if path.len() > 0 { stat_maybe(path) } else { .None }
+        }
+    } else {
+        []
+    }
+    let stat_index: u64 = 0
     for listed in move kept {
+        let parallel_stat: Option<std.sys.Stat> = if parallel_stats { stats[stat_index] } else { .None }
+        stat_index += 1
         index += 1
         let last = index == total
         let Listed { entry: e, stat: listed_stat, .. } = move listed
-        let path = std.path.join(dir, e.name)
-        let is_dir = e.kind == std.sys.FileKind.Dir
-        let is_link = e.kind == std.sys.FileKind.Symlink
+        let kind = e.kind
+        let is_dir = kind == std.sys.FileKind.Dir
+        let is_link = kind == std.sys.FileKind.Symlink
         let child_depth = depth + 1
+        let want_stat = size_wanted(opts) || color || opts.permissions || opts.classify || (opts.one_file_system && is_dir)
+        let need_path = is_dir || is_link || opts.full_path || (want_stat && !parallel_stats)
+        let path = if need_path { std.path.join(dir, e.name) } else { "" }
         let st: Option<std.sys.Stat> = match listed_stat {
             .Some(s) => .Some(s),
-            .None => if size_wanted(opts) || color || opts.permissions || opts.classify || (opts.one_file_system && is_dir) {
-                stat_maybe(path)
+            .None => if want_stat {
+                if parallel_stats { parallel_stat } else { stat_maybe(path) }
             } else {
                 .None
             },
@@ -169,16 +198,18 @@ priv fn walk_entries(dir: str, move entries: Vec<Listed>, depth: u64, prefix: st
             .Some(s) => .Some(s.mode),
             .None => .None,
         }
-        let suffix = if opts.classify { classify_suffix(e.kind, mode) } else { "" }
-        let display = if opts.full_path { path.clone() } else { e.name.clone() }
+        let suffix = if opts.classify { classify_suffix(kind, mode) } else { "" }
+        let display = if opts.full_path { path.clone() } else { e.name }
         let name = if opts.quote { quoted(display) } else { display }
         let shown = if color {
             match st {
                 .Some(s) => paint("$name$suffix", kind_color(s.kind, s.mode), true),
-                .None => paint("$name$suffix", kind_color(e.kind, 0), true),
+                .None => paint("$name$suffix", kind_color(kind, 0), true),
             }
-        } else {
+        } else if suffix.len() > 0 {
             "$name$suffix"
+        } else {
+            name
         }
         let text = shown
         if is_link {
@@ -204,7 +235,8 @@ priv fn walk_entries(dir: str, move entries: Vec<Listed>, depth: u64, prefix: st
                 .None => {},
             }
         }
-        let line = "${branch_prefix(prefix, last, opts)}$perms$size$text"
+        let branch = if last { branch_last.clone() } else { branch_plain.clone() }
+        let line = "$branch$perms$size$text"
         if descend && crosses_device(target_dev, walk.root_dev, opts) {
             walk.lines.push(line)
             walk.stats.dirs += 1
@@ -237,7 +269,7 @@ priv fn with_target(move shown: str, path: str, quote: bool, mut walk: Walk) -> 
 /// timestamps the sort needs.
 priv fn visible_entries(dir: str, opts: Options) -> Result<Vec<Listed>, std.sys.IoError> needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(dir)? } catch { err => { return .Err(err) } }
-    let out: Vec<Listed> = []
+    let out: Vec<Listed> = Vec.with_capacity(entries.len())
     for e in move entries {
         if entry_passes(e, opts) {
             let stat: Option<std.sys.Stat> = if opts.sort_time || opts.sort_ctime {
@@ -457,7 +489,9 @@ priv fn fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
 priv fn tree_of(root: str, opts: Options) -> Rendered needs { std.sys.Fs } {
     let roots: Vec<str> = []
     roots.push(root.clone())
-    render_roots(roots.view_of(), opts, false)
+    provide { std.tasks.Tasks.Deterministic } {
+        render_roots(roots.view_of(), opts, false)
+    }
 }
 
 priv fn joined(lines: Vec<str>) -> str {
@@ -923,7 +957,7 @@ test "tree si sizes" {
 }
 
 test "tree two roots" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.make_dir_all("/one")?
         std.sys.Fs.make_dir_all("/two")?
         std.sys.Fs.write("/one/a", b"a")?

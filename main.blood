@@ -1,12 +1,12 @@
 namespace btree
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         try { run()? } catch { std.sys.IoError { .. } => 1 }
     }
 }
 
-fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let argv = std.os.args()
     let opts = try { parse(argv)? } catch { Usage { message } => {
         std.sys.Stdio.eprintln(message)
