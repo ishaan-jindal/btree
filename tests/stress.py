@@ -37,8 +37,6 @@ CASES = [
     ("classify", ["-F"]),
     ("permissions", ["-p"]),
     ("quote", ["-Q"]),
-    # -t is a documented ordering difference: nanosecond timestamps with name
-    # tie-breaks here, whole seconds with readdir order in GNU tree.
     ("size", ["-s"]),
     ("human", ["-h"]),
     ("si", ["--si"]),
@@ -174,7 +172,6 @@ def bench(btree: str, wide: Path, runs: int) -> None:
 
 
 def peak_rss_once(cmd) -> int:
-    """Peak resident set of the child in KiB, sampled from its VmHWM."""
     p = subprocess.Popen(
         cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=TREE_ENV
     )

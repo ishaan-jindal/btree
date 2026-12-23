@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Compare btree's structure with GNU tree on a generated fixture.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

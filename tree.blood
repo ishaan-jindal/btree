@@ -7,19 +7,14 @@ pub struct Rendered {
     pub stats: Stats
 }
 
-/// Mutable state threaded through the walk.
 priv struct Walk {
     lines: Vec<str>
     errors: Vec<str>
     stats: Stats
-    /// Device of the current root, for `-x`.
     root_dev: u64
-    /// Resolved directories entered so far, for `-l`.
     visited: Vec<str>
 }
 
-/// One entry kept for display. The stat taken for time sorting is reused by
-/// the walk for sizes, permissions and `-x`.
 priv struct Listed {
     entry: std.sys.DirEntry
     mtime: i64
@@ -45,7 +40,6 @@ pub fn render_roots(roots: [str], opts: Options, color: bool) -> Rendered needs 
     Rendered { text: finish_text(walk.lines), errors: walk.errors, stats: walk.stats }
 }
 
-/// Joins lines with newlines and ends the text with one when it has content.
 priv fn finish_text(lines: Vec<str>) -> str {
     if lines.is_empty() {
         return ""
@@ -55,8 +49,6 @@ priv fn finish_text(lines: Vec<str>) -> str {
     text
 }
 
-/// Prints one root: recurse for a directory (or a followed symlink to one),
-/// print and count anything else.
 priv fn render_root(root: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs, std.tasks.Tasks } {
     let shown_root = if opts.quote { quoted(root) } else { root.clone() }
     match stat_result(root) {
@@ -95,7 +87,6 @@ priv fn render_root(root: str, opts: Options, color: bool, mut walk: Walk) needs
     }
 }
 
-/// Prints a directory line, then its children when they are allowed and listable.
 priv fn show_dir(path: str, depth: u64, move line: str, prefix: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs, std.tasks.Tasks } {
     if opts.at_limit(depth) {
         walk.lines.push(line)
@@ -121,8 +112,6 @@ priv fn show_dir(path: str, depth: u64, move line: str, prefix: str, opts: Optio
     }
 }
 
-/// Prints each visible child depth first, recursing into directories, and
-/// into symlinked directories for `-l` unless that would loop.
 priv fn walk_entries(dir: str, move entries: Vec<Listed>, depth: u64, prefix: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs, std.tasks.Tasks } {
     let kept: Vec<Listed> = Vec.with_capacity(entries.len())
     for e in move entries {
@@ -133,8 +122,7 @@ priv fn walk_entries(dir: str, move entries: Vec<Listed>, depth: u64, prefix: st
     }
     let total = kept.len()
     let index: u64 = 0
-    let branch_plain = branch_prefix(prefix, false, opts)
-    let branch_last = branch_prefix(prefix, true, opts)
+    let branches: [str; 2] = [branch_prefix(prefix, false, opts), branch_prefix(prefix, true, opts)]
     let parallel_stats = kept.len() >= 256 && (size_wanted(opts) || color || opts.permissions || opts.classify || opts.one_file_system)
     let stat_paths: Vec<str> = Vec.with_capacity(kept.len())
     if parallel_stats {
@@ -235,7 +223,7 @@ priv fn walk_entries(dir: str, move entries: Vec<Listed>, depth: u64, prefix: st
                 .None => {},
             }
         }
-        let branch = if last { branch_last.clone() } else { branch_plain.clone() }
+        let branch = branches[if last { 1 } else { 0 }]
         let line = "$branch$perms$size$text"
         if descend && crosses_device(target_dev, walk.root_dev, opts) {
             walk.lines.push(line)
@@ -252,8 +240,6 @@ priv fn walk_entries(dir: str, move entries: Vec<Listed>, depth: u64, prefix: st
     }
 }
 
-/// Appends ` -> target` for a symlink, quoting the target for `-Q` and
-/// recording a failed read.
 priv fn with_target(move shown: str, path: str, quote: bool, mut walk: Walk) -> str needs { std.sys.Fs } {
     let got: Option<str> = try { Option.Some(std.sys.Fs.read_link(path)?) } catch { err => { walk.errors.push(std.text.show(err)); Option.None } }
     match got {
@@ -265,8 +251,6 @@ priv fn with_target(move shown: str, path: str, quote: bool, mut walk: Walk) -> 
     }
 }
 
-/// The entries of `dir` that pass the filters, sorted and tagged with the
-/// timestamps the sort needs.
 priv fn visible_entries(dir: str, opts: Options) -> Result<Vec<Listed>, std.sys.IoError> needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(dir)? } catch { err => { return .Err(err) } }
     let out: Vec<Listed> = Vec.with_capacity(entries.len())
@@ -288,8 +272,6 @@ priv fn visible_entries(dir: str, opts: Options) -> Result<Vec<Listed>, std.sys.
     .Ok(out)
 }
 
-/// The one ordering pipeline: the selected time order (else name), then the
-/// `--dirsfirst` partition, then `-r` over the whole thing.
 priv fn entry_order(a: Listed, b: Listed, opts: Options) -> std.Ordering {
     let by_time = if opts.sort_ctime {
         oldest_first(a.ctime, b.ctime)
@@ -319,7 +301,6 @@ priv fn entry_order(a: Listed, b: Listed, opts: Options) -> std.Ordering {
     }
 }
 
-/// Oldest first, as tree(1) sorts by time: `a` sorts before `b` when its timestamp is earlier.
 priv fn oldest_first(a: i64, b: i64) -> std.Ordering {
     if a < b {
         .Less
@@ -330,8 +311,6 @@ priv fn oldest_first(a: i64, b: i64) -> std.Ordering {
     }
 }
 
-/// Which side of the `--dirsfirst` partition an entry is on: directories
-/// first, files second, and 0 on both sides without the flag.
 priv fn entry_rank(e: std.sys.DirEntry, opts: Options) -> u8 {
     if !opts.dirs_first {
         return 0
@@ -343,13 +322,10 @@ priv fn entry_rank(e: std.sys.DirEntry, opts: Options) -> u8 {
     }
 }
 
-/// Whether `-x` forbids descending into a directory on device `dev`.
 priv fn crosses_device(dev: u64, root_dev: u64, opts: Options) -> bool {
     opts.one_file_system && dev != root_dev
 }
 
-/// The resolved path and device of `path` when it names a directory through
-/// a symlink, else `.None`.
 priv fn resolve_dir(path: str) -> Option<(str, u64)> needs { std.sys.Fs } {
     let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => { return .None } }
     match stat_maybe(resolved) {
@@ -358,12 +334,10 @@ priv fn resolve_dir(path: str) -> Option<(str, u64)> needs { std.sys.Fs } {
     }
 }
 
-/// The resolved absolute form of `path`, or `path` itself when resolving fails.
 priv fn canonical(path: str) -> str needs { std.sys.Fs } {
     try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => path.clone() }
 }
 
-/// Whether one listed entry survives `-a`, `-I`, `-d` and `-P`.
 priv fn entry_passes(e: std.sys.DirEntry, opts: Options) -> bool {
     if !opts.all && (e.hidden || e.name.starts_with(".")) {
         return false
@@ -382,7 +356,6 @@ priv fn entry_passes(e: std.sys.DirEntry, opts: Options) -> bool {
     true
 }
 
-/// Whether `dir` holds a descendant that would print, for `--prune`.
 priv fn has_visible(dir: str, depth: u64, opts: Options) -> bool needs { std.sys.Fs } {
     if opts.at_limit(depth) {
         return false
@@ -406,23 +379,18 @@ priv fn has_visible(dir: str, depth: u64, opts: Options) -> bool needs { std.sys
     false
 }
 
-/// `prefix` plus the branch glyph for one child line.
 priv fn branch_prefix(prefix: str, last: bool, opts: Options) -> str {
     if opts.no_indent { "" } else { "$prefix${connector(last, opts.charset)}" }
 }
 
-/// `prefix` plus the continuation glyph a child directory passes down.
 priv fn continuation_prefix(prefix: str, last: bool, opts: Options) -> str {
     if opts.no_indent { "" } else { "$prefix${child_prefix(last, opts.charset)}" }
 }
 
-/// Whether sizes are printed: `-s`, `-h`, or `--si`, which also implies them.
 priv fn size_wanted(o: Options) -> bool {
     o.wants_size() || o.si
 }
 
-/// `[N]  ` in front of a name: plain digits, `-h` units, or `--si` units
-/// (`--si` wins over `-h`).
 priv fn size_tag(len: u64, opts: Options) -> str {
     let shown = if opts.si {
         si_size(len)
@@ -434,7 +402,6 @@ priv fn size_tag(len: u64, opts: Options) -> str {
     "[$shown]  "
 }
 
-/// `[drwxr-xr-x]  ` in front of a line for `-p`.
 priv fn permission_tag(mode: u16) -> str {
     "[${mode_string(mode)}]  "
 }
@@ -451,7 +418,6 @@ priv fn stat_maybe(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.stat(path)?) } catch { std.sys.IoError { .. } => .None }
 }
 
-/// Whether `depth` is already past the deepest line `-L` allows.
 priv fn Options.at_limit(o: Options, depth: u64) -> bool {
     match o.level {
         .Some(n) => depth >= n,
@@ -459,7 +425,6 @@ priv fn Options.at_limit(o: Options, depth: u64) -> bool {
     }
 }
 
-/// Whether a directory with `count` visible children beats `--filelimit`.
 priv fn Options.too_many(o: Options, count: u64) -> bool {
     match o.file_limit {
         .Some(n) => count > n,
@@ -467,9 +432,6 @@ priv fn Options.too_many(o: Options, count: u64) -> bool {
     }
 }
 
-// ---- tests ----
-
-/// A tree with hidden files, a symlink, and an empty directory.
 priv fn fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("/t/keep")?
     std.sys.Fs.make_dir_all("/t/skip")?
@@ -977,7 +939,6 @@ test "tree two roots" {
     }
 }
 
-/// One sortable entry with fabricated timestamps, for the comparator tests.
 priv fn sort_entry(name: str, kind: std.sys.FileKind, mtime: i64, ctime: i64) -> Listed {
     Listed {
         entry: std.sys.DirEntry { name: name.clone(), kind }

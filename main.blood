@@ -30,7 +30,6 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks }
     if rendered.errors.len() > 0 { 1 } else { 0 }
 }
 
-/// The color policy from `std.sys.ColorMode.is_enabled`, without needing `std.os.Libc`.
 fn color_enabled(when: ColorWhen) -> bool needs { std.sys.Env, std.sys.Stdio } {
     match when {
         .Always => true,

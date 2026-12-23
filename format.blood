@@ -1,7 +1,5 @@
 namespace btree
 
-/// Byte count in the largest fitting unit. Below `base` it is plain digits;
-/// above it one decimal below 10 and a rounded integer from 10 up, as tree(1) does.
 fn scaled_size(n: u64, base: u64, units: [str; 6]) -> str {
     if n < base {
         return "${n}"
@@ -82,7 +80,6 @@ pub fn kind_color(kind: std.sys.FileKind, mode: u16) -> str {
     }
 }
 
-/// The type character of an `ls -l` mode string, from the `st_mode` type bits.
 fn mode_type(mode: u16) -> str {
     let kind = mode & 0o170000
     if kind == 0o040000 {
@@ -166,8 +163,6 @@ pub fn dirs_summary(stats: Stats) -> str {
     "${stats.dirs} ${dir_word}"
 }
 
-/// Index of the `]` that closes the class starting at `start`, or
-/// `pattern.len()` when the class is unterminated.
 fn class_end(pattern: str, start: u64) -> u64 {
     let q = start + 1
     if q < pattern.len() && (pattern.byte(q) == 33 || pattern.byte(q) == 94) {
@@ -186,7 +181,6 @@ fn class_end(pattern: str, start: u64) -> u64 {
     }
 }
 
-/// Whether byte `b` belongs to the class `pattern[start..end]`.
 fn class_matches(pattern: str, start: u64, end: u64, b: u8) -> bool {
     let q = start + 1
     let negate = false
@@ -221,7 +215,6 @@ fn class_matches(pattern: str, start: u64, end: u64, b: u8) -> bool {
     hit != negate
 }
 
-/// If the pattern token at `p` matches byte `b`, the index just past the token.
 fn match_token(pattern: str, p: u64, b: u8) -> Option<u64> {
     let pc = pattern.byte(p)
     if pc == 63 {
