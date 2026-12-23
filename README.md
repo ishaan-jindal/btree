@@ -95,7 +95,9 @@ blood test
 ```
 
 `tests/parity.sh` builds the binary, generates a fixture tree, and diffs btree
-against GNU `tree` when tree is installed.
+against GNU `tree` when tree is installed. `tests/stress.py` adds a flag matrix,
+timing, peak memory and deep-recursion probes. The results are in
+[BENCHMARKS.md](BENCHMARKS.md).
 
 ## How btree differs from tree(1)
 
@@ -106,7 +108,7 @@ against GNU `tree` when tree is installed.
 - `-d` lists real directories only. `tree` also lists symlinks to directories.
 - `--prune` removes empty directories only. `tree` also hides some symlinks.
 - A symlink counts as a file. `tree` counts a symlink to a directory as a directory.
-- Time sorting compares nanosecond timestamps. `tree` compares whole seconds.
+- Time sorting compares nanosecond timestamps and breaks ties by name. `tree` compares whole seconds and keeps its directory order.
 - `-s` sizes are not column-aligned.
 
 ## License
