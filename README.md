@@ -1,5 +1,7 @@
 # btree
 
+[![CI](https://github.com/ishaan-jindal/btree/actions/workflows/ci.yml/badge.svg)](https://github.com/ishaan-jindal/btree/actions/workflows/ci.yml)
+
 btree is a rewrite of GNU `tree(1)` in pure Blood. It prints a directory tree,
 uses only the standard library, and calls no foreign code.
 
