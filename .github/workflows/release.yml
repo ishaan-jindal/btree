@@ -70,6 +70,7 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur
           chmod 600 ~/.ssh/aur
+          export GIT_SSH_COMMAND='ssh -i ~/.ssh/aur'
           ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
           git clone ssh://aur@aur.archlinux.org/btree.git aur-btree
           cd aur-btree
@@ -88,4 +89,4 @@ jobs:
             exit 0
           fi
           git commit -m "btree $version-1"
-          GIT_SSH_COMMAND='ssh -i ~/.ssh/aur' git push origin master
+          git push origin master
