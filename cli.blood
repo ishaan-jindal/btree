@@ -52,7 +52,7 @@ short flags cannot be combined: write -a -s, never -as.
 
 /// The program name and version.
 pub fn version() -> str {
-    "btree 0.1.0"
+    "btree 0.1.2"
 }
 
 /// Parse the OS argument list (`std.os.args`, which already excludes the

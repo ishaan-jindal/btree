@@ -4,6 +4,18 @@ All notable changes to btree are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-23
+
+### Changed
+
+- Parallelized per-entry metadata lookups for `-s`, `-h`, `-p`, `-F` and
+  color. The 20,000-file `-s` median fell from 62.0 ms to 35.0 ms.
+- Reduced walk allocations by preallocating entry vectors, reusing branch
+  prefixes, skipping unused path joins, and removing redundant string copies.
+- Added a fast path for `-Q` quoting when a name needs no escaping.
+- Refreshed `BENCHMARKS.md` with the new measurements.
+- `--version` now reports the package version.
+
 ## [0.1.1] - 2026-12-23
 
 ### Added

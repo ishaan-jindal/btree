@@ -1,5 +1,5 @@
 Package {
     name: "btree"
-    version: "0.1.0"
+    version: "0.1.2"
     entry: "btree.main"
 }
