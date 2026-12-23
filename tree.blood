@@ -389,7 +389,7 @@ priv fn size_wanted(o: Options) -> bool {
     o.wants_size() || o.si
 }
 
-/// `[N] ` in front of a name: plain digits, `-h` units, or `--si` units
+/// `[N]  ` in front of a name: plain digits, `-h` units, or `--si` units
 /// (`--si` wins over `-h`).
 priv fn size_tag(len: u64, opts: Options) -> str {
     let shown = if opts.si {
@@ -399,7 +399,7 @@ priv fn size_tag(len: u64, opts: Options) -> str {
     } else {
         std.text.show(len)
     }
-    "[$shown] "
+    "[$shown]  "
 }
 
 /// `[drwxr-xr-x]  ` in front of a line for `-p`.
@@ -695,9 +695,9 @@ test "tree size" {
         std.sys.Fs.write("/sz/b", b"hello")?
         let got = tree_of("/sz", Options { show_size: true, report: false })
         let want: Vec<str> = []
-        want.push("[0] /sz")
-        want.push("${connector(false, .Utf8)}[1] a")
-        want.push("${connector(true, .Utf8)}[5] b")
+        want.push("[0]  /sz")
+        want.push("${connector(false, .Utf8)}[1]  a")
+        want.push("${connector(true, .Utf8)}[5]  b")
         assert got.text == joined(want)
         assert got.stats == Stats { dirs: 1, files: 2 }
     }
@@ -714,9 +714,9 @@ test "tree human size" {
         std.sys.Fs.write("/hs/big", std.bytes.of_str(big))?
         let got = tree_of("/hs", Options { show_size: true, human: true, report: false })
         let want: Vec<str> = []
-        want.push("[0] /hs")
-        want.push("${connector(false, .Utf8)}[${human_size(2048)}] big")
-        want.push("${connector(true, .Utf8)}[${human_size(1)}] small")
+        want.push("[0]  /hs")
+        want.push("${connector(false, .Utf8)}[${human_size(2048)}]  big")
+        want.push("${connector(true, .Utf8)}[${human_size(1)}]  small")
         assert got.text == joined(want)
     }
 }
@@ -914,10 +914,10 @@ test "tree si sizes" {
         std.sys.Fs.write("/si/small", std.bytes.of_str(small))?
         let got = tree_of("/si", Options { si: true, human: true, report: false })
         let want: Vec<str> = []
-        want.push("[0] /si")
-        want.push("${connector(false, .Utf8)}[4.1k] big")
-        want.push("${connector(false, .Utf8)}[207k] huge")
-        want.push("${connector(true, .Utf8)}[251] small")
+        want.push("[0]  /si")
+        want.push("${connector(false, .Utf8)}[4.1k]  big")
+        want.push("${connector(false, .Utf8)}[207k]  huge")
+        want.push("${connector(true, .Utf8)}[251]  small")
         assert got.text == joined(want)
     }
 }
