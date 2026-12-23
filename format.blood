@@ -1,0 +1,428 @@
+namespace btree
+
+/// Byte count in the largest fitting unit. Below `base` it is plain digits;
+/// above it one decimal below 10 and a rounded integer from 10 up, as tree(1) does.
+fn scaled_size(n: u64, base: u64, units: [str; 6]) -> str {
+    if n < base {
+        return "${n}"
+    }
+    let unit: u64 = base
+    let idx: u64 = 0
+    for i in 1..6 {
+        if n / unit < base {
+            break
+        }
+        unit = unit * base
+        idx = i
+    }
+    let whole = n / unit
+    let rem = n % unit
+    if whole < 10 {
+        let frac = (rem * 10 + unit / 2) / unit
+        if frac >= 10 {
+            return "${whole + 1}${units[idx]}"
+        }
+        return "${whole}.${frac}${units[idx]}"
+    }
+    let rounded = if rem * 2 >= unit { whole + 1 } else { whole }
+    "${rounded}${units[idx]}"
+}
+
+/// Human-readable byte count with binary units (K, M, G, T, P, E).
+pub fn human_size(n: u64) -> str {
+    scaled_size(n, 1024, ["K", "M", "G", "T", "P", "E"])
+}
+
+/// SI byte count for `--si` (k, M, G, T, P, E).
+pub fn si_size(n: u64) -> str {
+    scaled_size(n, 1000, ["k", "M", "G", "T", "P", "E"])
+}
+
+/// The branch marker before a node's name.
+pub fn connector(last: bool, charset: Charset) -> str {
+    match charset {
+        .Utf8 => if last { "└── " } else { "├── " },
+        .Ascii => if last { "`-- " } else { "|-- " },
+    }
+}
+
+/// The indent drawn before the children of a node.
+pub fn child_prefix(last: bool, charset: Charset) -> str {
+    match charset {
+        .Utf8 => if last { "    " } else { "│   " },
+        .Ascii => if last { "    " } else { "|   " },
+    }
+}
+
+/// Wrap `text` in an ANSI SGR sequence when coloring is on and `code` is set.
+pub fn paint(text: str, code: str, enabled: bool) -> str {
+    if enabled && code.len() > 0 {
+        "\x1b[${code}m${text}\x1b[0m"
+    } else {
+        text.clone()
+    }
+}
+
+/// `name` wrapped in double quotes with `"` and `\` escaped, for `-Q`.
+pub fn quoted(name: str) -> str {
+    let escaped = name.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"$escaped\""
+}
+
+/// The SGR code ls uses for a file kind, with executables in green.
+pub fn kind_color(kind: std.sys.FileKind, mode: u16) -> str {
+    match kind {
+        .Dir => "01;34",
+        .Symlink => "01;36",
+        .File => if (mode & 0o111) != 0 { "01;32" } else { "" },
+        .Other => "01;35",
+    }
+}
+
+/// The type character of an `ls -l` mode string, from the `st_mode` type bits.
+fn mode_type(mode: u16) -> str {
+    let kind = mode & 0o170000
+    if kind == 0o040000 {
+        "d"
+    } else if kind == 0o120000 {
+        "l"
+    } else if kind == 0o100000 {
+        "-"
+    } else if kind == 0o010000 {
+        "p"
+    } else if kind == 0o140000 {
+        "s"
+    } else if kind == 0o060000 {
+        "b"
+    } else if kind == 0o020000 {
+        "c"
+    } else {
+        "?"
+    }
+}
+
+/// The ten-byte `ls -l` mode string for `-p`: a type character and nine
+/// permission bits, with setuid, setgid and sticky folded into the execute slots.
+pub fn mode_string(mode: u16) -> str {
+    let out = "${mode_type(mode)}"
+    let user_x = (mode & 0o100) != 0
+    let group_x = (mode & 0o010) != 0
+    let other_x = (mode & 0o001) != 0
+    out.push(if (mode & 0o400) != 0 { "r" } else { "-" })
+    out.push(if (mode & 0o200) != 0 { "w" } else { "-" })
+    out.push(if (mode & 0o4000) != 0 {
+        if user_x { "s" } else { "S" }
+    } else if user_x { "x" } else { "-" })
+    out.push(if (mode & 0o040) != 0 { "r" } else { "-" })
+    out.push(if (mode & 0o020) != 0 { "w" } else { "-" })
+    out.push(if (mode & 0o2000) != 0 {
+        if group_x { "s" } else { "S" }
+    } else if group_x { "x" } else { "-" })
+    out.push(if (mode & 0o004) != 0 { "r" } else { "-" })
+    out.push(if (mode & 0o002) != 0 { "w" } else { "-" })
+    out.push(if (mode & 0o1000) != 0 {
+        if other_x { "t" } else { "T" }
+    } else if other_x { "x" } else { "-" })
+    out
+}
+
+/// The `-F` indicator for one entry: "/" directory, "@" symlink, "*"
+/// executable regular file, "|" FIFO, "=" socket. The stat mode wins for
+/// FIFOs and sockets; everything else follows the entry kind.
+pub fn classify_suffix(kind: std.sys.FileKind, mode: Option<u16>) -> str {
+    if mode is .Some(m) {
+        let type_bits = m & 0o170000
+        if type_bits == 0o010000 {
+            return "|"
+        }
+        if type_bits == 0o140000 {
+            return "="
+        }
+    }
+    match kind {
+        .Dir => "/",
+        .Symlink => "@",
+        .File => {
+            let executable = if mode is .Some(m) { (m & 0o111) != 0 } else { false }
+            if executable { "*" } else { "" }
+        },
+        .Other => "",
+    }
+}
+
+/// "N directories, M files" with each word singularized at one.
+pub fn summary(stats: Stats) -> str {
+    let dir_word = if stats.dirs == 1 { "directory" } else { "directories" }
+    let file_word = if stats.files == 1 { "file" } else { "files" }
+    "${stats.dirs} ${dir_word}, ${stats.files} ${file_word}"
+}
+
+/// "N directories" for `-d`, which reports no file count.
+pub fn dirs_summary(stats: Stats) -> str {
+    let dir_word = if stats.dirs == 1 { "directory" } else { "directories" }
+    "${stats.dirs} ${dir_word}"
+}
+
+/// Index of the `]` that closes the class starting at `start`, or
+/// `pattern.len()` when the class is unterminated.
+fn class_end(pattern: str, start: u64) -> u64 {
+    let q = start + 1
+    if q < pattern.len() && (pattern.byte(q) == 33 || pattern.byte(q) == 94) {
+        q = q + 1
+    }
+    let first = true
+    loop () {
+        if q >= pattern.len() {
+            break q
+        }
+        if pattern.byte(q) == 93 && !first {
+            break q
+        }
+        first = false
+        q = q + 1
+    }
+}
+
+/// Whether byte `b` belongs to the class `pattern[start..end]`.
+fn class_matches(pattern: str, start: u64, end: u64, b: u8) -> bool {
+    let q = start + 1
+    let negate = false
+    if q < end && (pattern.byte(q) == 33 || pattern.byte(q) == 94) {
+        negate = true
+        q = q + 1
+    }
+    let hit = false
+    let prev: u8 = 0
+    let has_prev = false
+    loop () {
+        if q >= end {
+            break
+        }
+        let c = pattern.byte(q)
+        if c == 45 && has_prev && q + 1 < end {
+            let hi = pattern.byte(q + 1)
+            if b >= prev && b <= hi {
+                hit = true
+            }
+            q = q + 2
+            has_prev = false
+            continue()
+        }
+        if c == b {
+            hit = true
+        }
+        prev = c
+        has_prev = true
+        q = q + 1
+    }
+    hit != negate
+}
+
+/// If the pattern token at `p` matches byte `b`, the index just past the token.
+fn match_token(pattern: str, p: u64, b: u8) -> Option<u64> {
+    let pc = pattern.byte(p)
+    if pc == 63 {
+        return .Some(p + 1)
+    }
+    if pc == 91 {
+        let end = class_end(pattern, p)
+        if end < pattern.len() {
+            if class_matches(pattern, p, end, b) {
+                return .Some(end + 1)
+            }
+            return .None
+        }
+        if b == 91 {
+            return .Some(p + 1)
+        }
+        return .None
+    }
+    if pc == b {
+        return .Some(p + 1)
+    }
+    .None
+}
+
+/// Whole-name glob match: `*`, `?`, `[...]`, `[a-z]`, `[!...]`, `[^...]`.
+/// A single star backtrack point keeps it polynomial instead of exponential.
+pub fn glob_match(pattern: str, name: str) -> bool {
+    let p: u64 = 0
+    let n: u64 = 0
+    let star: Option<u64> = .None
+    let star_n: u64 = 0
+    loop () {
+        if p < pattern.len() {
+            let pc = pattern.byte(p)
+            if pc == 42 {
+                star = .Some(p)
+                star_n = n
+                p = p + 1
+                continue()
+            }
+            if n < name.len() {
+                if match_token(pattern, p, name.byte(n)) is .Some(next) {
+                    p = next
+                    n = n + 1
+                    continue()
+                }
+            }
+        } else if n == name.len() {
+            break true
+        }
+        if star is .Some(sp) {
+            star_n = star_n + 1
+            if star_n > name.len() {
+                break false
+            }
+            n = star_n
+            p = sp + 1
+            continue()
+        }
+        break false
+    }
+}
+
+test "human size boundaries" {
+    assert human_size(0) == "0"
+    assert human_size(1) == "1"
+    assert human_size(1023) == "1023"
+    assert human_size(1024) == "1.0K"
+    assert human_size(1536) == "1.5K"
+    assert human_size(1048575) == "1024K"
+    assert human_size(1048576) == "1.0M"
+    assert human_size(10240) == "10K"
+    assert human_size(22016) == "22K"
+    assert human_size(999999) == "977K"
+    assert human_size(1073741824) == "1.0G"
+    assert human_size(1099511627776) == "1.0T"
+    assert human_size(1125899906842624) == "1.0P"
+    assert human_size(1152921504606846976) == "1.0E"
+}
+
+test "si size boundaries" {
+    assert si_size(0) == "0"
+    assert si_size(251) == "251"
+    assert si_size(999) == "999"
+    assert si_size(1000) == "1.0k"
+    assert si_size(4100) == "4.1k"
+    assert si_size(207000) == "207k"
+    assert si_size(999999) == "1000k"
+    assert si_size(1000000) == "1.0M"
+    assert si_size(1500000) == "1.5M"
+    assert si_size(1000000000) == "1.0G"
+    assert si_size(1000000000000) == "1.0T"
+    assert si_size(1000000000000000) == "1.0P"
+    assert si_size(1000000000000000000) == "1.0E"
+}
+
+test "connector charsets" {
+    assert connector(true, .Utf8) == "└── "
+    assert connector(false, .Utf8) == "├── "
+    assert connector(true, .Ascii) == "`-- "
+    assert connector(false, .Ascii) == "|-- "
+}
+
+test "child prefix charsets" {
+    assert child_prefix(true, .Utf8) == "    "
+    assert child_prefix(false, .Utf8) == "│   "
+    assert child_prefix(true, .Ascii) == "    "
+    assert child_prefix(false, .Ascii) == "|   "
+}
+
+test "paint on and off" {
+    assert paint("file", "01;32", true) == "\x1b[01;32mfile\x1b[0m"
+    assert paint("file", "01;32", false) == "file"
+    assert paint("file", "", true) == "file"
+    assert paint("file", "", false) == "file"
+}
+
+test "quoted names" {
+    assert quoted("plain") == "\"plain\""
+    assert quoted("") == "\"\""
+    assert quoted("say \"hi\"") == "\"say \\\"hi\\\"\""
+    assert quoted("a\\b") == "\"a\\\\b\""
+    assert quoted("a\\\"b") == "\"a\\\\\\\"b\""
+    assert quoted("héllo") == "\"héllo\""
+}
+
+test "kind color by kind" {
+    assert kind_color(std.sys.FileKind.Dir, 0o755) == "01;34"
+    assert kind_color(std.sys.FileKind.Symlink, 0o777) == "01;36"
+    assert kind_color(std.sys.FileKind.File, 0o755) == "01;32"
+    assert kind_color(std.sys.FileKind.File, 0o644) == ""
+    assert kind_color(std.sys.FileKind.Other, 0o644) == "01;35"
+}
+
+test "mode strings" {
+    assert mode_string(0o040755) == "drwxr-xr-x"
+    assert mode_string(0o100644) == "-rw-r--r--"
+    assert mode_string(0o120777) == "lrwxrwxrwx"
+    assert mode_string(0o010644) == "prw-r--r--"
+    assert mode_string(0o140755) == "srwxr-xr-x"
+    assert mode_string(0o060640) == "brw-r-----"
+    assert mode_string(0o020600) == "crw-------"
+    assert mode_string(0o104755) == "-rwsr-xr-x"
+    assert mode_string(0o102755) == "-rwxr-sr-x"
+    assert mode_string(0o041777) == "drwxrwxrwt"
+    assert mode_string(0o041776) == "drwxrwxrwT"
+    assert mode_string(0) == "?---------"
+}
+
+test "classify suffixes" {
+    assert classify_suffix(std.sys.FileKind.Dir, .None) == "/"
+    assert classify_suffix(std.sys.FileKind.Symlink, .None) == "@"
+    assert classify_suffix(std.sys.FileKind.File, .None) == ""
+    assert classify_suffix(std.sys.FileKind.Other, .None) == ""
+    assert classify_suffix(std.sys.FileKind.File, .Some(0o100755)) == "*"
+    assert classify_suffix(std.sys.FileKind.File, .Some(0o100644)) == ""
+    assert classify_suffix(std.sys.FileKind.Other, .Some(0o010644)) == "|"
+    assert classify_suffix(std.sys.FileKind.Other, .Some(0o140755)) == "="
+    assert classify_suffix(std.sys.FileKind.Dir, .Some(0o040755)) == "/"
+    assert classify_suffix(std.sys.FileKind.Symlink, .Some(0o120777)) == "@"
+}
+
+test "summary wording" {
+    assert summary(Stats { dirs: 0, files: 0 }) == "0 directories, 0 files"
+    assert summary(Stats { dirs: 1, files: 1 }) == "1 directory, 1 file"
+    assert summary(Stats { dirs: 2, files: 3 }) == "2 directories, 3 files"
+    assert dirs_summary(Stats { dirs: 1 }) == "1 directory"
+    assert dirs_summary(Stats { dirs: 4 }) == "4 directories"
+}
+
+test "glob literals" {
+    assert glob_match("abc", "abc")
+    assert !glob_match("abc", "abd")
+    assert glob_match("*", "")
+    assert glob_match("*", "anything")
+    assert glob_match("*.txt", "notes.txt")
+    assert !glob_match("*.txt", "notes.md")
+    assert glob_match("a*b*c", "aXbYc")
+    assert glob_match("a?c", "abc")
+    assert !glob_match("a?c", "ac")
+}
+
+test "glob classes" {
+    assert glob_match("[abc]", "b")
+    assert !glob_match("[abc]", "d")
+    assert glob_match("[a-z]", "q")
+    assert !glob_match("[a-z]", "Q")
+    assert glob_match("[!abc]", "d")
+    assert !glob_match("[!abc]", "a")
+    assert glob_match("[^abc]", "d")
+    assert !glob_match("[^abc]", "b")
+    assert glob_match("file[0-9].log", "file7.log")
+    assert !glob_match("file[0-9].log", "fileX.log")
+}
+
+test "glob unterminated bracket is literal" {
+    assert glob_match("[abc", "[abc")
+    assert !glob_match("[abc", "a")
+    assert glob_match("a[b", "a[b")
+}
+
+test "glob pathological stars stay fast" {
+    let long_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let long_ab = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"
+    assert !glob_match("*a*a*a*a*b", long_a)
+    assert glob_match("*a*a*a*a*b", long_ab)
+}

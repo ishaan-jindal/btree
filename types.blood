@@ -1,0 +1,50 @@
+namespace btree
+
+/// When to colorize output. `Auto` asks the terminal.
+@derive(Copy, Eq)
+pub enum ColorWhen { Auto, Always, Never }
+
+/// Which set of box-drawing characters the tree uses.
+@derive(Copy, Eq)
+pub enum Charset { Utf8, Ascii }
+
+/// One parsed command line. Raw argv never leaves `cli.parse`.
+pub struct Options {
+    pub all: bool = false
+    pub dirs_only: bool = false
+    pub level: Option<u64> = .None
+    pub full_path: bool = false
+    pub no_indent: bool = false
+    pub color: ColorWhen = .Auto
+    pub show_size: bool = false
+    pub human: bool = false
+    pub pattern: Option<str> = .None
+    pub ignore: Option<str> = .None
+    pub file_limit: Option<u64> = .None
+    pub prune: bool = false
+    pub report: bool = true
+    pub reverse: bool = false
+    pub dirs_first: bool = false
+    pub classify: bool = false
+    pub permissions: bool = false
+    pub si: bool = false
+    pub follow_links: bool = false
+    pub one_file_system: bool = false
+    pub sort_time: bool = false
+    pub sort_ctime: bool = false
+    pub quote: bool = false
+    pub charset: Charset = .Utf8
+    pub help: bool = false
+    pub version: bool = false
+    pub roots: Vec<str> = []
+}
+
+/// Whether sizes should be printed. As in tree(1), `-h` implies `-s`.
+pub fn Options.wants_size(o: Options) -> bool { o.show_size || o.human }
+
+/// Counts for the summary line. The root itself is not counted.
+@derive(Copy, Eq)
+pub struct Stats {
+    pub dirs: u64 = 0
+    pub files: u64 = 0
+}

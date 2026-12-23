@@ -1,0 +1,47 @@
+namespace btree
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run()? } catch { std.sys.IoError { .. } => 1 }
+    }
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let argv = std.os.args()
+    let opts = try { parse(argv)? } catch { Usage { message } => {
+        std.sys.Stdio.eprintln(message)
+        std.sys.Stdio.eprintln(usage())
+        return 2
+    } }
+    if opts.help {
+        std.sys.Stdio.write_out(help())?
+        return 0
+    }
+    if opts.version {
+        std.sys.Stdio.write_out("${version()}\n")?
+        return 0
+    }
+    let color = color_enabled(opts.color)
+    let rendered = render_roots(opts.roots, opts, color)
+    std.sys.Stdio.write_out(rendered.text)?
+    for e in rendered.errors {
+        std.sys.Stdio.eprintln(e)
+    }
+    if rendered.errors.len() > 0 { 1 } else { 0 }
+}
+
+/// The color policy from `std.sys.ColorMode.is_enabled`, without needing `std.os.Libc`.
+fn color_enabled(when: ColorWhen) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    match when {
+        .Always => true,
+        .Never => false,
+        .Auto => {
+            if (std.sys.Env.var("NO_COLOR") ?? "").len() > 0 { return false }
+            let force = std.sys.Env.var("FORCE_COLOR") ?? (std.sys.Env.var("CLICOLOR_FORCE") ?? "")
+            if force.len() > 0 && force != "0" { return true }
+            if (std.sys.Env.var("CLICOLOR") ?? "") == "0" { return false }
+            if (std.sys.Env.var("TERM") ?? "") == "dumb" { return false }
+            std.sys.Stdio.is_tty(1)
+        },
+    }
+}

@@ -1,0 +1,1136 @@
+namespace btree
+
+/// One rendered forest: the text, the errors met on the way, and the counts.
+pub struct Rendered {
+    pub text: str
+    pub errors: Vec<str>
+    pub stats: Stats
+}
+
+/// Mutable state threaded through the walk.
+priv struct Walk {
+    lines: Vec<str>
+    errors: Vec<str>
+    stats: Stats
+    /// Device of the current root, for `-x`.
+    root_dev: u64
+    /// Resolved directories entered so far, for `-l`.
+    visited: Vec<str>
+}
+
+/// One entry kept for display. The stat taken for time sorting is reused by
+/// the walk for sizes, permissions and `-x`.
+priv struct Listed {
+    entry: std.sys.DirEntry
+    mtime: i64
+    ctime: i64
+    stat: Option<std.sys.Stat>
+}
+
+/// Renders every root in order, then the summary when `opts.report`.
+pub fn render_roots(roots: [str], opts: Options, color: bool) -> Rendered needs { std.sys.Fs } {
+    let walk = Walk { lines: [], errors: [], stats: Stats {}, root_dev: 0, visited: [] }
+    let first = true
+    for root in roots {
+        if !first {
+            walk.lines.push("")
+        }
+        first = false
+        render_root(root, opts, color, mut walk)
+    }
+    if opts.report {
+        walk.lines.push("")
+        walk.lines.push(if opts.dirs_only { dirs_summary(walk.stats) } else { summary(walk.stats) })
+    }
+    Rendered { text: finish_text(walk.lines), errors: walk.errors, stats: walk.stats }
+}
+
+/// Joins lines with newlines and ends the text with one when it has content.
+priv fn finish_text(lines: Vec<str>) -> str {
+    if lines.is_empty() {
+        return ""
+    }
+    let text = std.text.join(lines, "\n")
+    text.push("\n")
+    text
+}
+
+/// Prints one root: recurse for a directory (or a followed symlink to one),
+/// print and count anything else.
+priv fn render_root(root: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs } {
+    let shown_root = if opts.quote { quoted(root) } else { root.clone() }
+    match stat_result(root) {
+        .Ok(st) => {
+            walk.root_dev = st.dev
+            let size = if size_wanted(opts) { size_tag(st.len, opts) } else { "" }
+            let perms = if opts.permissions { permission_tag(st.mode) } else { "" }
+            let suffix = if opts.classify { classify_suffix(st.kind, .Some(st.mode)) } else { "" }
+            let line = "$perms$size${painted_name("$shown_root$suffix", st.kind, st.mode, color)}"
+            if st.kind == std.sys.FileKind.Dir {
+                if opts.follow_links {
+                    walk.visited.push(canonical(root))
+                }
+                show_dir(root, 0, move line, "", opts, color, mut walk)
+            } else if st.kind == std.sys.FileKind.Symlink && opts.follow_links {
+                match resolve_dir(root) {
+                    .Some((resolved, dev)) => {
+                        walk.root_dev = dev
+                        walk.visited.push(resolved.clone())
+                        show_dir(resolved, 0, move line, "", opts, color, mut walk)
+                    },
+                    .None => {
+                        walk.lines.push(line)
+                        walk.stats.files += 1
+                    },
+                }
+            } else {
+                walk.lines.push(line)
+                walk.stats.files += 1
+            }
+        },
+        .Err(err) => {
+            walk.lines.push("$shown_root [error opening dir]")
+            walk.errors.push(std.text.show(err))
+        },
+    }
+}
+
+/// Prints a directory line, then its children when they are allowed and listable.
+priv fn show_dir(path: str, depth: u64, move line: str, prefix: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs } {
+    if opts.at_limit(depth) {
+        walk.lines.push(line)
+        walk.stats.dirs += 1
+        return
+    }
+    match visible_entries(path, opts) {
+        .Ok(entries) => {
+            if opts.too_many(entries.len()) {
+                walk.lines.push("$line [${entries.len()} entries exceeds filelimit]")
+                walk.stats.dirs += 1
+            } else {
+                walk.lines.push(line)
+                walk.stats.dirs += 1
+                walk_entries(path, move entries, depth, prefix, opts, color, mut walk)
+            }
+        },
+        .Err(err) => {
+            walk.lines.push("$line [error opening dir]")
+            walk.errors.push(std.text.show(err))
+            walk.stats.dirs += 1
+        },
+    }
+}
+
+/// Prints each visible child depth first, recursing into directories, and
+/// into symlinked directories for `-l` unless that would loop.
+priv fn walk_entries(dir: str, move entries: Vec<Listed>, depth: u64, prefix: str, opts: Options, color: bool, mut walk: Walk) needs { std.sys.Fs } {
+    let kept: Vec<Listed> = []
+    for e in move entries {
+        if e.entry.kind == std.sys.FileKind.Dir && opts.prune && !has_visible(std.path.join(dir, e.entry.name), depth + 1, opts) {
+            continue
+        }
+        kept.push(move e)
+    }
+    let total = kept.len()
+    let index: u64 = 0
+    for listed in move kept {
+        index += 1
+        let last = index == total
+        let Listed { entry: e, stat: listed_stat, .. } = move listed
+        let path = std.path.join(dir, e.name)
+        let is_dir = e.kind == std.sys.FileKind.Dir
+        let is_link = e.kind == std.sys.FileKind.Symlink
+        let child_depth = depth + 1
+        let st: Option<std.sys.Stat> = match listed_stat {
+            .Some(s) => .Some(s),
+            .None => if size_wanted(opts) || color || opts.permissions || opts.classify || (opts.one_file_system && is_dir) {
+                stat_maybe(path)
+            } else {
+                .None
+            },
+        }
+        let size = if size_wanted(opts) {
+            match st {
+                .Some(s) => size_tag(s.len, opts),
+                .None => size_tag(0, opts),
+            }
+        } else {
+            ""
+        }
+        let perms = if opts.permissions {
+            match st {
+                .Some(s) => permission_tag(s.mode),
+                .None => "",
+            }
+        } else {
+            ""
+        }
+        let mode: Option<u16> = match st {
+            .Some(s) => .Some(s.mode),
+            .None => .None,
+        }
+        let suffix = if opts.classify { classify_suffix(e.kind, mode) } else { "" }
+        let display = if opts.full_path { path.clone() } else { e.name.clone() }
+        let name = if opts.quote { quoted(display) } else { display }
+        let shown = if color {
+            match st {
+                .Some(s) => paint("$name$suffix", kind_color(s.kind, s.mode), true),
+                .None => paint("$name$suffix", kind_color(e.kind, 0), true),
+            }
+        } else {
+            "$name$suffix"
+        }
+        let text = shown
+        if is_link {
+            text = with_target(move text, path, opts.quote, mut walk)
+        }
+        let descend = is_dir
+        let descend_path = path.clone()
+        let target_dev = match st {
+            .Some(s) => s.dev,
+            .None => walk.root_dev,
+        }
+        if is_link && opts.follow_links {
+            match resolve_dir(path) {
+                .Some((resolved, dev)) => {
+                    if walk.visited.contains(resolved) {
+                        text = "$text  [recursive, not followed]"
+                    } else {
+                        descend = true
+                        descend_path = resolved
+                        target_dev = dev
+                    }
+                },
+                .None => {},
+            }
+        }
+        let line = "${branch_prefix(prefix, last, opts)}$perms$size$text"
+        if descend && crosses_device(target_dev, walk.root_dev, opts) {
+            walk.lines.push(line)
+            walk.stats.dirs += 1
+        } else if descend {
+            if opts.follow_links {
+                walk.visited.push(canonical(descend_path))
+            }
+            show_dir(descend_path, child_depth, move line, continuation_prefix(prefix, last, opts), opts, color, mut walk)
+        } else {
+            walk.lines.push(line)
+            walk.stats.files += 1
+        }
+    }
+}
+
+/// Appends ` -> target` for a symlink, quoting the target for `-Q` and
+/// recording a failed read.
+priv fn with_target(move shown: str, path: str, quote: bool, mut walk: Walk) -> str needs { std.sys.Fs } {
+    let got: Option<str> = try { Option.Some(std.sys.Fs.read_link(path)?) } catch { err => { walk.errors.push(std.text.show(err)); Option.None } }
+    match got {
+        .Some(target) => {
+            let shown_target = if quote { quoted(target) } else { target.clone() }
+            "$shown -> $shown_target"
+        },
+        .None => shown,
+    }
+}
+
+/// The entries of `dir` that pass the filters, sorted and tagged with the
+/// timestamps the sort needs.
+priv fn visible_entries(dir: str, opts: Options) -> Result<Vec<Listed>, std.sys.IoError> needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { err => { return .Err(err) } }
+    let out: Vec<Listed> = []
+    for e in move entries {
+        if entry_passes(e, opts) {
+            let stat: Option<std.sys.Stat> = if opts.sort_time || opts.sort_ctime {
+                stat_maybe(std.path.join(dir, e.name))
+            } else {
+                .None
+            }
+            let (mtime, ctime) = match stat {
+                .Some(s) => (s.modified.ns, s.changed.ns),
+                .None => (0i64, 0i64),
+            }
+            out.push(Listed { entry: move e, mtime, ctime, stat })
+        }
+    }
+    out.sort_by { a, b => entry_order(a, b, opts) }
+    .Ok(out)
+}
+
+/// The one ordering pipeline: the selected time order (else name), then the
+/// `--dirsfirst` partition, then `-r` over the whole thing.
+priv fn entry_order(a: Listed, b: Listed, opts: Options) -> std.Ordering {
+    let by_time = if opts.sort_ctime {
+        oldest_first(a.ctime, b.ctime)
+    } else if opts.sort_time {
+        oldest_first(a.mtime, b.mtime)
+    } else {
+        std.Ordering.Equal
+    }
+    let by_name = match by_time {
+        .Equal => a.entry.name.cmp(b.entry.name),
+        .Less => std.Ordering.Less,
+        .Greater => std.Ordering.Greater,
+    }
+    let rank_a = entry_rank(a.entry, opts)
+    let rank_b = entry_rank(b.entry, opts)
+    let ordered: std.Ordering = if rank_a < rank_b {
+        .Less
+    } else if rank_a > rank_b {
+        .Greater
+    } else {
+        by_name
+    }
+    if opts.reverse {
+        ordered.reverse()
+    } else {
+        ordered
+    }
+}
+
+/// Oldest first, as tree(1) sorts by time: `a` sorts before `b` when its timestamp is earlier.
+priv fn oldest_first(a: i64, b: i64) -> std.Ordering {
+    if a < b {
+        .Less
+    } else if a > b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// Which side of the `--dirsfirst` partition an entry is on: directories
+/// first, files second, and 0 on both sides without the flag.
+priv fn entry_rank(e: std.sys.DirEntry, opts: Options) -> u8 {
+    if !opts.dirs_first {
+        return 0
+    }
+    if e.kind == std.sys.FileKind.Dir {
+        0
+    } else {
+        1
+    }
+}
+
+/// Whether `-x` forbids descending into a directory on device `dev`.
+priv fn crosses_device(dev: u64, root_dev: u64, opts: Options) -> bool {
+    opts.one_file_system && dev != root_dev
+}
+
+/// The resolved path and device of `path` when it names a directory through
+/// a symlink, else `.None`.
+priv fn resolve_dir(path: str) -> Option<(str, u64)> needs { std.sys.Fs } {
+    let resolved = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => { return .None } }
+    match stat_maybe(resolved) {
+        .Some(s) => if s.kind == std.sys.FileKind.Dir { .Some((resolved, s.dev)) } else { .None },
+        .None => .None,
+    }
+}
+
+/// The resolved absolute form of `path`, or `path` itself when resolving fails.
+priv fn canonical(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { .. } => path.clone() }
+}
+
+/// Whether one listed entry survives `-a`, `-I`, `-d` and `-P`.
+priv fn entry_passes(e: std.sys.DirEntry, opts: Options) -> bool {
+    if !opts.all && (e.hidden || e.name.starts_with(".")) {
+        return false
+    }
+    match opts.ignore {
+        .Some(pat) => if glob_match(pat, e.name) { return false },
+        .None => {},
+    }
+    if opts.dirs_only && e.kind != std.sys.FileKind.Dir {
+        return false
+    }
+    match opts.pattern {
+        .Some(pat) => if e.kind != std.sys.FileKind.Dir && !glob_match(pat, e.name) { return false },
+        .None => {},
+    }
+    true
+}
+
+/// Whether `dir` holds a descendant that would print, for `--prune`.
+priv fn has_visible(dir: str, depth: u64, opts: Options) -> bool needs { std.sys.Fs } {
+    if opts.at_limit(depth) {
+        return false
+    }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => { return false } }
+    for e in move entries {
+        if !entry_passes(e, opts) {
+            continue
+        }
+        if e.kind == std.sys.FileKind.Dir {
+            if opts.dirs_only {
+                return true
+            }
+            if has_visible(std.path.join(dir, e.name), depth + 1, opts) {
+                return true
+            }
+        } else if !opts.dirs_only {
+            return true
+        }
+    }
+    false
+}
+
+/// `prefix` plus the branch glyph for one child line.
+priv fn branch_prefix(prefix: str, last: bool, opts: Options) -> str {
+    if opts.no_indent { "" } else { "$prefix${connector(last, opts.charset)}" }
+}
+
+/// `prefix` plus the continuation glyph a child directory passes down.
+priv fn continuation_prefix(prefix: str, last: bool, opts: Options) -> str {
+    if opts.no_indent { "" } else { "$prefix${child_prefix(last, opts.charset)}" }
+}
+
+/// Whether sizes are printed: `-s`, `-h`, or `--si`, which also implies them.
+priv fn size_wanted(o: Options) -> bool {
+    o.wants_size() || o.si
+}
+
+/// `[N] ` in front of a name: plain digits, `-h` units, or `--si` units
+/// (`--si` wins over `-h`).
+priv fn size_tag(len: u64, opts: Options) -> str {
+    let shown = if opts.si {
+        si_size(len)
+    } else if opts.human {
+        human_size(len)
+    } else {
+        std.text.show(len)
+    }
+    "[$shown] "
+}
+
+/// `[drwxr-xr-x]  ` in front of a line for `-p`.
+priv fn permission_tag(mode: u16) -> str {
+    "[${mode_string(mode)}]  "
+}
+
+priv fn painted_name(name: str, kind: std.sys.FileKind, mode: u16, color: bool) -> str {
+    if color { paint(name, kind_color(kind, mode), true) } else { name.clone() }
+}
+
+priv fn stat_result(path: str) -> Result<std.sys.Stat, std.sys.IoError> needs { std.sys.Fs } {
+    try { .Ok(std.sys.Fs.stat(path)?) } catch { err => .Err(err) }
+}
+
+priv fn stat_maybe(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat(path)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Whether `depth` is already past the deepest line `-L` allows.
+priv fn Options.at_limit(o: Options, depth: u64) -> bool {
+    match o.level {
+        .Some(n) => depth >= n,
+        .None => false,
+    }
+}
+
+/// Whether a directory with `count` visible children beats `--filelimit`.
+priv fn Options.too_many(o: Options, count: u64) -> bool {
+    match o.file_limit {
+        .Some(n) => count > n,
+        .None => false,
+    }
+}
+
+// ---- tests ----
+
+/// A tree with hidden files, a symlink, and an empty directory.
+priv fn fixture() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/t/keep")?
+    std.sys.Fs.make_dir_all("/t/skip")?
+    std.sys.Fs.make_dir_all("/t/sub")?
+    std.sys.Fs.make_dir_all("/t/empty")?
+    std.sys.Fs.write("/t/.dot", b"dot")?
+    std.sys.Fs.write("/t/a.txt", b"aa")?
+    std.sys.Fs.write("/t/b.log", b"bbb")?
+    std.sys.Fs.write("/t/keep/k.txt", b"k")?
+    std.sys.Fs.write("/t/skip/s.txt", b"s")?
+    std.sys.Fs.write("/t/sub/.secret", b"h")?
+    std.sys.Fs.write("/t/sub/c.txt", b"cc")?
+    std.sys.Fs.write("/t/sub/sk.txt", b"sk")?
+    std.sys.Fs.symlink("a.txt", "/t/link")?
+}
+
+priv fn tree_of(root: str, opts: Options) -> Rendered needs { std.sys.Fs } {
+    let roots: Vec<str> = []
+    roots.push(root.clone())
+    render_roots(roots.view_of(), opts, false)
+}
+
+priv fn joined(lines: Vec<str>) -> str {
+    let text = std.text.join(lines, "\n")
+    text.push("\n")
+    text
+}
+
+test "tree basic" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options {})
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("${connector(false, .Utf8)}a.txt")
+        want.push("${connector(false, .Utf8)}b.log")
+        want.push("${connector(false, .Utf8)}empty")
+        want.push("${connector(false, .Utf8)}keep")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}k.txt")
+        want.push("${connector(false, .Utf8)}link -> a.txt")
+        want.push("${connector(false, .Utf8)}skip")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}s.txt")
+        want.push("${connector(true, .Utf8)}sub")
+        want.push("${child_prefix(true, .Utf8)}${connector(false, .Utf8)}c.txt")
+        want.push("${child_prefix(true, .Utf8)}${connector(true, .Utf8)}sk.txt")
+        want.push("")
+        want.push(summary(Stats { dirs: 5, files: 7 }))
+        assert got.text == joined(want)
+        assert got.errors.is_empty()
+        assert got.stats == Stats { dirs: 5, files: 7 }
+    }
+}
+
+test "tree all" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options { all: true, report: false })
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("${connector(false, .Utf8)}.dot")
+        want.push("${connector(false, .Utf8)}a.txt")
+        want.push("${connector(false, .Utf8)}b.log")
+        want.push("${connector(false, .Utf8)}empty")
+        want.push("${connector(false, .Utf8)}keep")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}k.txt")
+        want.push("${connector(false, .Utf8)}link -> a.txt")
+        want.push("${connector(false, .Utf8)}skip")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}s.txt")
+        want.push("${connector(true, .Utf8)}sub")
+        want.push("${child_prefix(true, .Utf8)}${connector(false, .Utf8)}.secret")
+        want.push("${child_prefix(true, .Utf8)}${connector(false, .Utf8)}c.txt")
+        want.push("${child_prefix(true, .Utf8)}${connector(true, .Utf8)}sk.txt")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 5, files: 9 }
+    }
+}
+
+test "tree level" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let shallow = tree_of("/t", Options { level: .Some(1), report: false })
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("${connector(false, .Utf8)}a.txt")
+        want.push("${connector(false, .Utf8)}b.log")
+        want.push("${connector(false, .Utf8)}empty")
+        want.push("${connector(false, .Utf8)}keep")
+        want.push("${connector(false, .Utf8)}link -> a.txt")
+        want.push("${connector(false, .Utf8)}skip")
+        want.push("${connector(true, .Utf8)}sub")
+        assert shallow.text == joined(want)
+        assert shallow.stats == Stats { dirs: 5, files: 3 }
+        let flat = tree_of("/t", Options { level: .Some(0), report: false })
+        assert flat.text == "/t\n"
+        assert flat.stats == Stats { dirs: 1 }
+    }
+}
+
+test "tree dirs only" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options { dirs_only: true, report: false })
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("${connector(false, .Utf8)}empty")
+        want.push("${connector(false, .Utf8)}keep")
+        want.push("${connector(false, .Utf8)}skip")
+        want.push("${connector(true, .Utf8)}sub")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 5, files: 0 }
+    }
+}
+
+test "tree pattern" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options { pattern: .Some("*.txt"), report: false })
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("${connector(false, .Utf8)}a.txt")
+        want.push("${connector(false, .Utf8)}empty")
+        want.push("${connector(false, .Utf8)}keep")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}k.txt")
+        want.push("${connector(false, .Utf8)}skip")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}s.txt")
+        want.push("${connector(true, .Utf8)}sub")
+        want.push("${child_prefix(true, .Utf8)}${connector(false, .Utf8)}c.txt")
+        want.push("${child_prefix(true, .Utf8)}${connector(true, .Utf8)}sk.txt")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 5, files: 5 }
+    }
+}
+
+test "tree ignore" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options { ignore: .Some("skip*"), report: false })
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("${connector(false, .Utf8)}a.txt")
+        want.push("${connector(false, .Utf8)}b.log")
+        want.push("${connector(false, .Utf8)}empty")
+        want.push("${connector(false, .Utf8)}keep")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}k.txt")
+        want.push("${connector(false, .Utf8)}link -> a.txt")
+        want.push("${connector(true, .Utf8)}sub")
+        want.push("${child_prefix(true, .Utf8)}${connector(false, .Utf8)}c.txt")
+        want.push("${child_prefix(true, .Utf8)}${connector(true, .Utf8)}sk.txt")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 4, files: 6 }
+    }
+}
+
+test "tree prune" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options { prune: true, report: false })
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("${connector(false, .Utf8)}a.txt")
+        want.push("${connector(false, .Utf8)}b.log")
+        want.push("${connector(false, .Utf8)}keep")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}k.txt")
+        want.push("${connector(false, .Utf8)}link -> a.txt")
+        want.push("${connector(false, .Utf8)}skip")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}s.txt")
+        want.push("${connector(true, .Utf8)}sub")
+        want.push("${child_prefix(true, .Utf8)}${connector(false, .Utf8)}c.txt")
+        want.push("${child_prefix(true, .Utf8)}${connector(true, .Utf8)}sk.txt")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 4, files: 7 }
+    }
+}
+
+test "tree prune with pattern" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options { prune: true, pattern: .Some("*.log"), report: false })
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("${connector(true, .Utf8)}b.log")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 1, files: 1 }
+    }
+}
+
+test "tree noreport" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options { report: false })
+        assert got.text.ends_with("sk.txt\n")
+        assert !got.text.contains(summary(got.stats))
+    }
+}
+
+test "tree no indent" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options { no_indent: true, report: false })
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("a.txt")
+        want.push("b.log")
+        want.push("empty")
+        want.push("keep")
+        want.push("k.txt")
+        want.push("link -> a.txt")
+        want.push("skip")
+        want.push("s.txt")
+        want.push("sub")
+        want.push("c.txt")
+        want.push("sk.txt")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 5, files: 7 }
+    }
+}
+
+test "tree file limit" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/fl/big")?
+        std.sys.Fs.write("/fl/big/x", b"x")?
+        std.sys.Fs.write("/fl/big/y", b"y")?
+        std.sys.Fs.write("/fl/big/z", b"z")?
+        std.sys.Fs.write("/fl/f.txt", b"f")?
+        let got = tree_of("/fl", Options { file_limit: .Some(2), report: false })
+        let want: Vec<str> = []
+        want.push("/fl")
+        want.push("${connector(false, .Utf8)}big [3 entries exceeds filelimit]")
+        want.push("${connector(true, .Utf8)}f.txt")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 2, files: 1 }
+    }
+}
+
+test "tree full path" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/fp/d")?
+        std.sys.Fs.write("/fp/d/x", b"x")?
+        std.sys.Fs.write("/fp/y", b"y")?
+        let got = tree_of("/fp", Options { full_path: true, report: false })
+        let want: Vec<str> = []
+        want.push("/fp")
+        want.push("${connector(false, .Utf8)}/fp/d")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}/fp/d/x")
+        want.push("${connector(true, .Utf8)}/fp/y")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 2, files: 2 }
+    }
+}
+
+test "tree size" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/sz")?
+        std.sys.Fs.write("/sz/a", b"x")?
+        std.sys.Fs.write("/sz/b", b"hello")?
+        let got = tree_of("/sz", Options { show_size: true, report: false })
+        let want: Vec<str> = []
+        want.push("[0] /sz")
+        want.push("${connector(false, .Utf8)}[1] a")
+        want.push("${connector(true, .Utf8)}[5] b")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 1, files: 2 }
+    }
+}
+
+test "tree human size" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/hs")?
+        let big = ""
+        for _ in 0..2048 {
+            big.push("x")
+        }
+        std.sys.Fs.write("/hs/small", b"x")?
+        std.sys.Fs.write("/hs/big", std.bytes.of_str(big))?
+        let got = tree_of("/hs", Options { show_size: true, human: true, report: false })
+        let want: Vec<str> = []
+        want.push("[0] /hs")
+        want.push("${connector(false, .Utf8)}[${human_size(2048)}] big")
+        want.push("${connector(true, .Utf8)}[${human_size(1)}] small")
+        assert got.text == joined(want)
+    }
+}
+
+test "tree symlink to dir is not entered" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/sd/real")?
+        std.sys.Fs.write("/sd/real/x", b"x")?
+        std.sys.Fs.symlink("real", "/sd/link")?
+        let got = tree_of("/sd", Options { report: false })
+        let want: Vec<str> = []
+        want.push("/sd")
+        want.push("${connector(false, .Utf8)}link -> real")
+        want.push("${connector(true, .Utf8)}real")
+        want.push("${child_prefix(true, .Utf8)}${connector(true, .Utf8)}x")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 2, files: 2 }
+    }
+}
+
+test "tree ascii" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/as")?
+        std.sys.Fs.write("/as/a", b"a")?
+        std.sys.Fs.write("/as/b", b"b")?
+        let got = tree_of("/as", Options { charset: .Ascii, report: false })
+        let want: Vec<str> = []
+        want.push("/as")
+        want.push("${connector(false, .Ascii)}a")
+        want.push("${connector(true, .Ascii)}b")
+        assert got.text == joined(want)
+    }
+}
+
+test "tree missing root" {
+    provide { std.sys.MemFs } {
+        let got = tree_of("/nope", Options { report: false })
+        assert got.text == "/nope [error opening dir]\n"
+        assert got.errors.len() == 1
+        assert got.stats == Stats {}
+    }
+}
+
+test "tree file root" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/solo.txt", b"hi")?
+        let got = tree_of("/solo.txt", Options { report: false })
+        assert got.text == "/solo.txt\n"
+        assert got.errors.is_empty()
+        assert got.stats == Stats { files: 1 }
+    }
+}
+
+test "tree reverse" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options { reverse: true, report: false })
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("${connector(false, .Utf8)}sub")
+        want.push("${child_prefix(false, .Utf8)}${connector(false, .Utf8)}sk.txt")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}c.txt")
+        want.push("${connector(false, .Utf8)}skip")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}s.txt")
+        want.push("${connector(false, .Utf8)}link -> a.txt")
+        want.push("${connector(false, .Utf8)}keep")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}k.txt")
+        want.push("${connector(false, .Utf8)}empty")
+        want.push("${connector(false, .Utf8)}b.log")
+        want.push("${connector(true, .Utf8)}a.txt")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 5, files: 7 }
+    }
+}
+
+test "tree dirs first" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options { dirs_first: true, report: false })
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("${connector(false, .Utf8)}empty")
+        want.push("${connector(false, .Utf8)}keep")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}k.txt")
+        want.push("${connector(false, .Utf8)}skip")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}s.txt")
+        want.push("${connector(false, .Utf8)}sub")
+        want.push("${child_prefix(false, .Utf8)}${connector(false, .Utf8)}c.txt")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}sk.txt")
+        want.push("${connector(false, .Utf8)}a.txt")
+        want.push("${connector(false, .Utf8)}b.log")
+        want.push("${connector(true, .Utf8)}link -> a.txt")
+        assert got.text == joined(want)
+    }
+}
+
+test "tree dirs first reversed" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let got = tree_of("/t", Options { dirs_first: true, reverse: true, report: false })
+        let want: Vec<str> = []
+        want.push("/t")
+        want.push("${connector(false, .Utf8)}link -> a.txt")
+        want.push("${connector(false, .Utf8)}b.log")
+        want.push("${connector(false, .Utf8)}a.txt")
+        want.push("${connector(false, .Utf8)}sub")
+        want.push("${child_prefix(false, .Utf8)}${connector(false, .Utf8)}sk.txt")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}c.txt")
+        want.push("${connector(false, .Utf8)}skip")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}s.txt")
+        want.push("${connector(false, .Utf8)}keep")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}k.txt")
+        want.push("${connector(true, .Utf8)}empty")
+        assert got.text == joined(want)
+    }
+}
+
+test "tree classify" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cl/d")?
+        std.sys.Fs.write("/cl/f", b"x")?
+        std.sys.Fs.symlink("f", "/cl/l")?
+        let got = tree_of("/cl", Options { classify: true, report: false })
+        let want: Vec<str> = []
+        want.push("/cl/")
+        want.push("${connector(false, .Utf8)}d/")
+        want.push("${connector(false, .Utf8)}f")
+        want.push("${connector(true, .Utf8)}l@ -> f")
+        assert got.text == joined(want)
+    }
+}
+
+test "tree classify executable" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("btree")?
+        defer t.close_quiet()
+        let dir = t.path()
+        let script = std.path.join(dir, "run.sh")
+        std.sys.Fs.write(script, b"#!/bin/sh\n")?
+        let fd = std.sys.Fs.open(script, std.sys.OpenHow.ReadWrite)?
+        std.sys.set_file_mode(fd, 0o755) ?? ()
+        std.sys.Fs.close(move fd)?
+        let got = tree_of(dir, Options { classify: true, report: false })
+        let want: Vec<str> = []
+        want.push("$dir/")
+        want.push("${connector(true, .Utf8)}run.sh*")
+        assert got.text == joined(want)
+    }
+}
+
+test "tree permissions on the root" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pm/d")?
+        std.sys.Fs.write("/pm/f", b"x")?
+        let got = tree_of("/pm", Options { permissions: true, report: false })
+        let want: Vec<str> = []
+        want.push("[?---------]  /pm")
+        want.push("${connector(false, .Utf8)}[?---------]  d")
+        want.push("${connector(true, .Utf8)}[?---------]  f")
+        assert got.text == joined(want)
+    }
+}
+
+test "tree permissions on a file root" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("btree")?
+        defer t.close_quiet()
+        let file = std.path.join(t.path(), "f")
+        std.sys.Fs.write(file, b"x")?
+        let fd = std.sys.Fs.open(file, std.sys.OpenHow.ReadWrite)?
+        std.sys.set_file_mode(fd, 0o640) ?? ()
+        std.sys.Fs.close(move fd)?
+        let got = tree_of(file, Options { permissions: true, report: false })
+        assert got.text == "[-rw-r-----]  $file\n"
+    }
+}
+
+test "tree si sizes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/si")?
+        let small = ""
+        for _ in 0..251 {
+            small.push("x")
+        }
+        let big = ""
+        for _ in 0..4100 {
+            big.push("x")
+        }
+        let huge = ""
+        for _ in 0..207000 {
+            huge.push("x")
+        }
+        std.sys.Fs.write("/si/big", std.bytes.of_str(big))?
+        std.sys.Fs.write("/si/huge", std.bytes.of_str(huge))?
+        std.sys.Fs.write("/si/small", std.bytes.of_str(small))?
+        let got = tree_of("/si", Options { si: true, human: true, report: false })
+        let want: Vec<str> = []
+        want.push("[0] /si")
+        want.push("${connector(false, .Utf8)}[4.1k] big")
+        want.push("${connector(false, .Utf8)}[207k] huge")
+        want.push("${connector(true, .Utf8)}[251] small")
+        assert got.text == joined(want)
+    }
+}
+
+test "tree two roots" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/one")?
+        std.sys.Fs.make_dir_all("/two")?
+        std.sys.Fs.write("/one/a", b"a")?
+        std.sys.Fs.write("/two/b", b"b")?
+        let roots: Vec<str> = []
+        roots.push("/one")
+        roots.push("/two")
+        let got = render_roots(roots.view_of(), Options { report: false }, false)
+        let want: Vec<str> = []
+        want.push("/one")
+        want.push("${connector(true, .Utf8)}a")
+        want.push("")
+        want.push("/two")
+        want.push("${connector(true, .Utf8)}b")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 2, files: 2 }
+    }
+}
+
+/// One sortable entry with fabricated timestamps, for the comparator tests.
+priv fn sort_entry(name: str, kind: std.sys.FileKind, mtime: i64, ctime: i64) -> Listed {
+    Listed {
+        entry: std.sys.DirEntry { name: name.clone(), kind }
+        mtime
+        ctime
+        stat: .None
+    }
+}
+
+test "entry order by time" {
+    let a = sort_entry("a", .File, 10, 100)
+    let b = sort_entry("b", .File, 30, 5)
+    let c = sort_entry("c", .File, 20, 50)
+    let by_time = Options { sort_time: true }
+    assert entry_order(a, b, by_time) == .Less
+    assert entry_order(b, a, by_time) == .Greater
+    assert entry_order(a, c, by_time) == .Less
+    assert entry_order(c, a, by_time) == .Greater
+    assert entry_order(a, b, Options {}) == .Less
+}
+
+test "entry order time ties fall back to name" {
+    let a = sort_entry("a", .File, 10, 0)
+    let aa = sort_entry("aa", .File, 10, 0)
+    assert entry_order(a, aa, Options { sort_time: true }) == .Less
+    assert entry_order(aa, a, Options { sort_time: true }) == .Greater
+    let same = sort_entry("a", .Dir, 10, 0)
+    assert entry_order(a, same, Options { sort_time: true }) == .Equal
+}
+
+test "entry order ctime wins over time" {
+    let a = sort_entry("a", .File, 10, 100)
+    let b = sort_entry("b", .File, 30, 5)
+    assert entry_order(a, b, Options { sort_time: true }) == .Less
+    assert entry_order(a, b, Options { sort_time: true, sort_ctime: true }) == .Greater
+    assert entry_order(b, a, Options { sort_time: true, sort_ctime: true }) == .Less
+    assert entry_order(a, b, Options { sort_ctime: true }) == .Greater
+}
+
+test "entry order dirs first then reverse" {
+    let d = sort_entry("zdir", .Dir, 5, 0)
+    let f = sort_entry("afile", .File, 99, 0)
+    assert entry_order(d, f, Options { dirs_first: true }) == .Less
+    assert entry_order(d, f, Options { dirs_first: true, sort_time: true }) == .Less
+    assert entry_order(d, f, Options { dirs_first: true, reverse: true }) == .Greater
+    assert entry_order(d, f, Options { sort_time: true, reverse: true }) == .Greater
+}
+
+test "tree quote" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/q/d")?
+        std.sys.Fs.write("/q/a\"b", b"x")?
+        std.sys.Fs.symlink("a\"b", "/q/link")?
+        let got = tree_of("/q", Options { quote: true, report: false })
+        let want: Vec<str> = []
+        want.push(quoted("/q"))
+        want.push("${connector(false, .Utf8)}${quoted("a\"b")}")
+        want.push("${connector(false, .Utf8)}${quoted("d")}")
+        want.push("${connector(true, .Utf8)}${quoted("link")} -> ${quoted("a\"b")}")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 2, files: 2 }
+        let classified = tree_of("/q", Options { quote: true, classify: true, report: false })
+        let marked: Vec<str> = []
+        marked.push("${quoted("/q")}/")
+        marked.push("${connector(false, .Utf8)}${quoted("a\"b")}")
+        marked.push("${connector(false, .Utf8)}${quoted("d")}/")
+        marked.push("${connector(true, .Utf8)}${quoted("link")}@ -> ${quoted("a\"b")}")
+        assert classified.text == joined(marked)
+    }
+}
+
+test "tree one file system stays on the root device" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/x/d")?
+        std.sys.Fs.write("/x/d/f", b"f")?
+        std.sys.Fs.write("/x/g", b"g")?
+        let got = tree_of("/x", Options { one_file_system: true, report: false })
+        let want: Vec<str> = []
+        want.push("/x")
+        want.push("${connector(false, .Utf8)}d")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}f")
+        want.push("${connector(true, .Utf8)}g")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 2, files: 2 }
+    }
+}
+
+test "crosses device only when -x names another device" {
+    assert crosses_device(7, 3, Options { one_file_system: true })
+    assert !crosses_device(7, 7, Options { one_file_system: true })
+    assert !crosses_device(7, 3, Options {})
+}
+
+test "tree time sorts fall back to name when times tie" {
+    provide { std.sys.MemFs } {
+        fixture()?
+        let plain = tree_of("/t", Options { report: false })
+        let by_mtime = tree_of("/t", Options { sort_time: true, report: false })
+        let by_ctime = tree_of("/t", Options { sort_time: true, sort_ctime: true, report: false })
+        assert by_mtime.text == plain.text
+        assert by_ctime.text == plain.text
+        assert by_mtime.stats == plain.stats
+        assert by_ctime.stats == plain.stats
+    }
+}
+
+test "tree time sort puts the oldest first" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/ts")?
+        std.sys.Fs.write("/ts/old", b"o")?
+        std.sys.Fs.write("/ts/mid", b"m")?
+        std.sys.Fs.write("/ts/new", b"n")?
+        for i in 0..3 {
+            let (name, ns) = match i {
+                0 => ("old", 100i64),
+                1 => ("mid", 200i64),
+                _ => ("new", 300i64),
+            }
+            std.sim.Disk.run(.SetTimes { path: std.path.join("/ts", name), atime: .Omit, mtime: .At { value: std.time.Timestamp { ns } }, follow: true })?
+        }
+        let got = tree_of("/ts", Options { sort_time: true, report: false })
+        let want: Vec<str> = []
+        want.push("/ts")
+        want.push("${connector(false, .Utf8)}old")
+        want.push("${connector(false, .Utf8)}mid")
+        want.push("${connector(true, .Utf8)}new")
+        assert got.text == joined(want)
+        let back = tree_of("/ts", Options { sort_time: true, reverse: true, report: false })
+        let reversed: Vec<str> = []
+        reversed.push("/ts")
+        reversed.push("${connector(false, .Utf8)}new")
+        reversed.push("${connector(false, .Utf8)}mid")
+        reversed.push("${connector(true, .Utf8)}old")
+        assert back.text == joined(reversed)
+    }
+}
+
+test "tree follow links descends into a symlinked directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/m/real")?
+        std.sys.Fs.write("/m/real/x", b"x")?
+        std.sys.Fs.symlink("real", "/m/link")?
+        std.sys.Fs.symlink("/m", "/m/loop")?
+        let got = tree_of("/m", Options { follow_links: true, report: false })
+        let want: Vec<str> = []
+        want.push("/m")
+        want.push("${connector(false, .Utf8)}link -> real")
+        want.push("${child_prefix(false, .Utf8)}${connector(true, .Utf8)}x")
+        want.push("${connector(false, .Utf8)}loop -> /m  [recursive, not followed]")
+        want.push("${connector(true, .Utf8)}real")
+        want.push("${child_prefix(true, .Utf8)}${connector(true, .Utf8)}x")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 3, files: 3 }
+        let plain = tree_of("/m", Options { report: false })
+        assert !plain.text.contains("recursive")
+    }
+}
+
+test "tree follow links detects a cycle through dotdot" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/m2/sub")?
+        std.sys.Fs.write("/m2/sub/f", b"f")?
+        std.sys.Fs.symlink("..", "/m2/sub/up")?
+        let got = tree_of("/m2", Options { follow_links: true, report: false })
+        let want: Vec<str> = []
+        want.push("/m2")
+        want.push("${connector(true, .Utf8)}sub")
+        want.push("${child_prefix(true, .Utf8)}${connector(false, .Utf8)}f")
+        want.push("${child_prefix(true, .Utf8)}${connector(true, .Utf8)}up -> ..  [recursive, not followed]")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 2, files: 2 }
+    }
+}
+
+test "tree follow links at the root" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/r/real")?
+        std.sys.Fs.write("/r/real/x", b"x")?
+        std.sys.Fs.symlink("real", "/r/link")?
+        let plain = tree_of("/r/link", Options { report: false })
+        assert plain.text == "/r/link\n"
+        assert plain.stats == Stats { files: 1 }
+        let got = tree_of("/r/link", Options { follow_links: true, report: false })
+        let want: Vec<str> = []
+        want.push("/r/link")
+        want.push("${connector(true, .Utf8)}x")
+        assert got.text == joined(want)
+        assert got.stats == Stats { dirs: 1, files: 1 }
+    }
+}
