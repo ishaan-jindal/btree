@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release
+        required: true
+        default: v0.1.0
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+
+      - name: Install Blood 0.0.19
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.19
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: blood build btree.main -o btree --release
+
+      - name: Package
+        run: |
+          asset="btree-${TAG}-x86_64-linux.tar.gz"
+          tar -czf "$asset" btree README.md LICENSE
+          sha256sum "$asset" > "$asset.sha256"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" btree-*.tar.gz btree-*.tar.gz.sha256 --clobber
+          else
+            gh release create "$TAG" btree-*.tar.gz btree-*.tar.gz.sha256 --generate-notes
+          fi
+
+  aur:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Update AUR package
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          git clone ssh://aur@aur.archlinux.org/btree.git aur-btree
+          cd aur-btree
+          sum=$(curl -fsSL "https://github.com/ishaan-jindal/btree/archive/v$version.tar.gz" | sha256sum | cut -d' ' -f1)
+          sed -i "s/^pkgver=.*/pkgver=$version/" PKGBUILD
+          sed -i "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
+          sed -i "s/^sha256sums=.*/sha256sums=('$sum')/" PKGBUILD
+          sed -i "s/^\tpkgver = .*/\tpkgver = $version/" .SRCINFO
+          sed -i "s/^\tpkgrel = .*/\tpkgrel = 1/" .SRCINFO
+          sed -i "s/^\tsha256sums = .*/\tsha256sums = $sum/" .SRCINFO
+          git config user.name "Ishaan Jindal"
+          git config user.email "ishaanjindal2006@gmail.com"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "AUR is already at $version"
+            exit 0
+          fi
+          git commit -m "btree $version-1"
+          GIT_SSH_COMMAND='ssh -i ~/.ssh/aur' git push origin master
