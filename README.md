@@ -1,6 +1,7 @@
 # btree
 
 [![CI](https://github.com/ishaan-jindal/btree/actions/workflows/ci.yml/badge.svg)](https://github.com/ishaan-jindal/btree/actions/workflows/ci.yml)
+[![AUR](https://img.shields.io/aur/version/btree.svg)](https://aur.archlinux.org/packages/btree)
 
 btree is a rewrite of GNU `tree(1)` in pure Blood. It prints a directory tree,
 uses only the standard library, and calls no foreign code.
@@ -10,7 +11,15 @@ uses only the standard library, and calls no foreign code.
 Early software on top of Blood 0.0.19, which is a pre-alpha release. Expect
 both the language and this tool to change.
 
-## Build
+## Install
+
+On Arch Linux, install the AUR package:
+
+```sh
+yay -S btree
+```
+
+Elsewhere, build it from source:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
