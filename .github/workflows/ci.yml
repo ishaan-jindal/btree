@@ -17,10 +17,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang tree
 
-      - name: Install Blood 0.0.19
+      - name: Install Blood 0.0.23
         run: |
           curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh --version 0.0.19
+          sh install.sh --version 0.0.23
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Check

@@ -8,7 +8,7 @@ uses only the standard library, and calls no foreign code.
 
 ## Status
 
-Early software on top of Blood 0.0.19, which is a pre-alpha release. Expect
+Early software on top of Blood 0.0.23, which is a pre-alpha release. Expect
 both the language and this tool to change.
 
 ## Install
