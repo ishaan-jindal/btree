@@ -1,0 +1,61 @@
+name: Benchmark
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to benchmark
+        required: true
+        default: v0.1.2
+
+permissions:
+  contents: write
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Install Clang and GNU tree
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang tree
+
+      - name: Install Blood 0.0.23
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh --version 0.0.23
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build release binary
+        run: |
+          blood build btree.main -o btree --release
+          cp btree "$RUNNER_TEMP/btree-release"
+
+      - name: Benchmark and record on main
+        run: |
+          tag_date=$(git log -1 --format=%cs)
+          git fetch origin main
+          git checkout -B main origin/main
+          cp "$RUNNER_TEMP/btree-release" btree
+          python3 tests/stress.py --runs 9 --json-out "$RUNNER_TEMP/benchmark.json" --tag "$TAG" --date "$tag_date" --label "GitHub Actions ubuntu-latest, release build"
+          mkdir -p benchmarks
+          cp "$RUNNER_TEMP/benchmark.json" "benchmarks/$TAG.json"
+          python3 tests/render_benchmarks.py
+          git add BENCHMARKS.md "benchmarks/$TAG.json"
+          if git diff --cached --quiet; then
+            echo "Benchmarks for $TAG are unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "docs(benchmarks): record $TAG results"
+          git push origin main

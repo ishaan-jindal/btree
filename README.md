@@ -97,7 +97,8 @@ blood test
 `tests/parity.sh` builds the binary, generates a fixture tree, and diffs btree
 against GNU `tree` when tree is installed. `tests/stress.py` adds a flag matrix,
 timing, peak memory and deep-recursion probes. The results are in
-[BENCHMARKS.md](BENCHMARKS.md).
+[BENCHMARKS.md](BENCHMARKS.md). Release tags benchmark the release build on CI
+and add results to BENCHMARKS.md, with raw records under `benchmarks/`.
 
 ## How btree differs from tree(1)
 

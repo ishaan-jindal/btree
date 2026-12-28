@@ -60,3 +60,18 @@ A 100x improvement is not reachable. 100x from the current default would be
 
 No profiler (`strace`, `perf`) is installed on this machine, so syscall counts
 are inferred from the code path and the flag matrix rather than counted.
+
+## Release benchmarks
+
+The Benchmark workflow runs `tests/stress.py` on the release build for each `v*`
+tag on GitHub Actions `ubuntu-latest`, with nine interleaved runs per side. It
+commits the raw results to `benchmarks/<tag>.json`, and
+`tests/render_benchmarks.py` regenerates the section below from those files.
+
+Shared-runner absolute times depend on the CPU assigned to the job, so compare
+the speedup and both sides within one release, and treat small changes across
+releases as noise.
+
+<!-- release-benchmarks:start -->
+_No release benchmarks recorded yet._
+<!-- release-benchmarks:end -->
