@@ -81,11 +81,12 @@ btree -P '*.blood' -I target
 
 | File | Role |
 |---|---|
-| `types.blood` | `Options`, `Stats` and the small enums shared by every module |
-| `cli.blood` | argv parsing, help and version |
-| `tree.blood` | directory walk and tree rendering |
-| `format.blood` | pure helpers: connectors, colors, sizes, summary, glob matching |
-| `main.blood` | wiring, color policy and exit status |
+| `src/types.blood` | `Options`, `Stats` and the small enums shared by every module |
+| `src/cli.blood` | argv parsing, help and version |
+| `src/tree.blood` | directory walk and tree rendering |
+| `src/format.blood` | pure helpers: connectors, colors, sizes, permissions, summary, glob matching |
+| `src/main.blood` | wiring, color policy and exit status |
+| `src/*_tests.blood` | unit tests for the sibling module, run by `blood test` |
 
 ## Testing
 
@@ -94,9 +95,11 @@ blood check
 blood test
 ```
 
+Module tests live in sibling `*_tests.blood` files and run under `blood test`.
 `tests/parity.sh` builds the binary, generates a fixture tree, and diffs btree
 against GNU `tree` when tree is installed. `tests/stress.py` adds a flag matrix,
-timing, peak memory and deep-recursion probes. The results are in
+timing, peak memory and deep-recursion probes. `tests/test_render_benchmarks.py`
+covers the benchmark renderer. The results are in
 [BENCHMARKS.md](BENCHMARKS.md). Release tags benchmark the release build on CI
 and add results to BENCHMARKS.md, with raw records under `benchmarks/`.
 

@@ -39,8 +39,8 @@ pub struct Options {
     pub roots: Vec<str> = []
 }
 
-/// Whether sizes should be printed. As in tree(1), `-h` implies `-s`.
-pub fn Options.wants_size(o: Options) -> bool { o.show_size || o.human }
+/// Whether sizes should be printed. As in tree(1), `-h` and `--si` imply `-s`.
+pub fn Options.wants_size(o: Options) -> bool { o.show_size || o.human || o.si }
 
 /// Counts for the summary line. The root itself is not counted.
 @derive(Copy, Eq)

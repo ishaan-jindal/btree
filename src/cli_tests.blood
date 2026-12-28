@@ -1,0 +1,152 @@
+namespace btree
+
+priv fn rejected(argv: [str]) -> str {
+    let result: Result<Options, Usage> = try parse(argv)
+    match result {
+        .Err(u) => u.message,
+        .Ok(_) => "",
+    }
+}
+
+test "defaults to the current directory" {
+    let opts = parse([]) ?? Options {}
+    assert opts.roots.len() == 1
+    assert opts.roots[0] == "."
+    assert !opts.all && !opts.dirs_only && !opts.full_path && !opts.no_indent
+    assert opts.level.is_none() && opts.pattern.is_none() && opts.ignore.is_none()
+    assert opts.file_limit.is_none()
+    assert opts.color == .Auto && opts.charset == .Utf8
+    assert opts.report && !opts.prune
+    assert !opts.show_size && !opts.human && !opts.si
+    assert !opts.reverse && !opts.dirs_first && !opts.classify && !opts.permissions
+    assert !opts.follow_links && !opts.one_file_system
+    assert !opts.sort_time && !opts.sort_ctime && !opts.quote
+    assert !opts.help && !opts.version
+}
+
+test "walk and order flags" {
+    let opts = parse(["-l", "-x", "-t", "-c", "-Q"]) ?? Options {}
+    assert opts.follow_links && opts.one_file_system
+    assert opts.sort_time && opts.sort_ctime && opts.quote
+    let long = parse(["--follow-links", "--one-file-system", "--sort-time", "--sort-ctime", "--quote"]) ?? Options {}
+    assert long.follow_links && long.one_file_system
+    assert long.sort_time && long.sort_ctime && long.quote
+    let none = parse([]) ?? Options {}
+    assert !none.follow_links && !none.one_file_system
+    assert !none.sort_time && !none.sort_ctime && !none.quote
+    let text = help()
+    assert text.contains("--follow-links") && text.contains("--one-file-system")
+    assert text.contains("--sort-time") && text.contains("--sort-ctime")
+    assert text.contains("oldest first") && !text.contains("newest first")
+    assert text.contains("--quote")
+}
+
+test "ordering flags" {
+    let opts = parse(["-r", "--dirsfirst"]) ?? Options {}
+    assert opts.reverse && opts.dirs_first
+    let long = parse(["--reverse"]) ?? Options {}
+    assert long.reverse && !long.dirs_first
+}
+
+test "display flags" {
+    let opts = parse(["-F", "-p", "--si"]) ?? Options {}
+    assert opts.classify && opts.permissions && opts.si
+    let long = parse(["--classify", "--permissions"]) ?? Options {}
+    assert long.classify && long.permissions && !long.si
+}
+
+test "short flags set every option" {
+    let opts = parse(["-a", "-d", "-L", "3", "-f", "-i", "-C", "-s", "-h", "-P", "*.rs", "-I", "target", "--filelimit", "7", "--prune", "--noreport", "--charset", "ascii"]) ?? Options {}
+    assert opts.all && opts.dirs_only && opts.full_path && opts.no_indent
+    assert opts.level == .Some(3)
+    assert opts.color == .Always
+    assert opts.show_size && opts.human
+    assert opts.pattern == .Some("*.rs")
+    assert opts.ignore == .Some("target")
+    assert opts.file_limit == .Some(7)
+    assert opts.prune && !opts.report
+    assert opts.charset == .Ascii
+    assert opts.roots.len() == 1 && opts.roots[0] == "."
+}
+
+test "long flags set every option" {
+    let opts = parse(["--all", "--dirs-only", "--level", "2", "--full-path", "--no-indent", "--color", "--size", "--human", "--pattern", "a*", "--ignore", "b*", "--filelimit", "1", "--prune", "--noreport", "--charset", "utf8"]) ?? Options {}
+    assert opts.all && opts.dirs_only && opts.full_path && opts.no_indent
+    assert opts.level == .Some(2)
+    assert opts.color == .Always
+    assert opts.show_size && opts.human
+    assert opts.pattern == .Some("a*")
+    assert opts.ignore == .Some("b*")
+    assert opts.file_limit == .Some(1)
+    assert opts.prune && !opts.report
+    assert opts.charset == .Utf8
+}
+
+test "no color" {
+    let opts = parse(["-n"]) ?? Options {}
+    assert opts.color == .Never
+}
+
+test "positionals are roots in order" {
+    let opts = parse(["src", "-s", "lib"]) ?? Options {}
+    assert opts.show_size
+    assert opts.roots.len() == 2
+    assert opts.roots[0] == "src" && opts.roots[1] == "lib"
+}
+
+test "double dash stops flag parsing" {
+    let opts = parse(["-a", "--", "-s", "--help"]) ?? Options {}
+    assert opts.all
+    assert !opts.show_size && !opts.help
+    assert opts.roots.len() == 2
+    assert opts.roots[0] == "-s" && opts.roots[1] == "--help"
+}
+
+test "double dash with nothing after still defaults" {
+    let opts = parse(["--"]) ?? Options {}
+    assert opts.roots.len() == 1 && opts.roots[0] == "."
+}
+
+test "a lone dash is a root" {
+    let opts = parse(["-"]) ?? Options {}
+    assert opts.roots.len() == 1 && opts.roots[0] == "-"
+}
+
+test "help and version stop parsing" {
+    let help_opts = parse(["--help", "--bogus"]) ?? Options {}
+    assert help_opts.help && !help_opts.version
+    let version_opts = parse(["--version"]) ?? Options {}
+    assert version_opts.version && !version_opts.help
+}
+
+test "missing values are rejected" {
+    assert rejected(["-L"]).contains("-L")
+    assert rejected(["--pattern"]).contains("--pattern")
+    assert rejected(["--charset"]).contains("--charset")
+    assert rejected(["--filelimit"]).contains("--filelimit")
+}
+
+test "unknown flags are rejected" {
+    assert rejected(["-z"]).contains("-z")
+    assert rejected(["--bogus"]).contains("--bogus")
+    assert rejected(["-as"]).contains("-as")
+}
+
+test "numbers must parse" {
+    assert rejected(["-L", "abc"]).contains("abc")
+    assert rejected(["--filelimit", "-1"]).contains("-1")
+    assert rejected(["-L", "18446744073709551616"]).contains("too large")
+}
+
+test "charset must be known" {
+    assert rejected(["--charset", "latin1"]).contains("latin1")
+}
+
+test "roots are owned copies of argv" {
+    let argv: Vec<str> = ["src", "lib"]
+    let opts = parse(argv) ?? Options {}
+    argv.clear()
+    assert opts.roots.len() == 2
+    assert opts.roots[0] == "src"
+    assert opts.roots[1] == "lib"
+}

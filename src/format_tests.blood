@@ -1,0 +1,146 @@
+namespace btree
+
+test "human size boundaries" {
+    assert human_size(0) == "0"
+    assert human_size(1) == "1"
+    assert human_size(1023) == "1023"
+    assert human_size(1024) == "1.0K"
+    assert human_size(1536) == "1.5K"
+    assert human_size(1048575) == "1024K"
+    assert human_size(1048576) == "1.0M"
+    assert human_size(10240) == "10K"
+    assert human_size(22016) == "22K"
+    assert human_size(999999) == "977K"
+    assert human_size(1073741824) == "1.0G"
+    assert human_size(1099511627776) == "1.0T"
+    assert human_size(1125899906842624) == "1.0P"
+    assert human_size(1152921504606846976) == "1.0E"
+}
+
+test "si size boundaries" {
+    assert si_size(0) == "0"
+    assert si_size(251) == "251"
+    assert si_size(999) == "999"
+    assert si_size(1000) == "1.0k"
+    assert si_size(4100) == "4.1k"
+    assert si_size(207000) == "207k"
+    assert si_size(999999) == "1000k"
+    assert si_size(1000000) == "1.0M"
+    assert si_size(1500000) == "1.5M"
+    assert si_size(1000000000) == "1.0G"
+    assert si_size(1000000000000) == "1.0T"
+    assert si_size(1000000000000000) == "1.0P"
+    assert si_size(1000000000000000000) == "1.0E"
+}
+
+test "connector charsets" {
+    assert connector(true, .Utf8) == "└── "
+    assert connector(false, .Utf8) == "├── "
+    assert connector(true, .Ascii) == "`-- "
+    assert connector(false, .Ascii) == "|-- "
+}
+
+test "child prefix charsets" {
+    assert child_prefix(true, .Utf8) == "    "
+    assert child_prefix(false, .Utf8) == "│   "
+    assert child_prefix(true, .Ascii) == "    "
+    assert child_prefix(false, .Ascii) == "|   "
+}
+
+test "paint on and off" {
+    assert paint("file", "01;32", true) == "\x1b[01;32mfile\x1b[0m"
+    assert paint("file", "01;32", false) == "file"
+    assert paint("file", "", true) == "file"
+    assert paint("file", "", false) == "file"
+}
+
+test "quoted names" {
+    assert quoted("plain") == "\"plain\""
+    assert quoted("") == "\"\""
+    assert quoted("say \"hi\"") == "\"say \\\"hi\\\"\""
+    assert quoted("a\\b") == "\"a\\\\b\""
+    assert quoted("a\\\"b") == "\"a\\\\\\\"b\""
+    assert quoted("héllo") == "\"héllo\""
+}
+
+test "kind color by kind" {
+    assert kind_color(std.sys.FileKind.Dir, 0o755) == "01;34"
+    assert kind_color(std.sys.FileKind.Symlink, 0o777) == "01;36"
+    assert kind_color(std.sys.FileKind.File, 0o755) == "01;32"
+    assert kind_color(std.sys.FileKind.File, 0o644) == ""
+    assert kind_color(std.sys.FileKind.Other, 0o644) == "01;35"
+}
+
+test "mode strings" {
+    assert mode_string(0o040755) == "drwxr-xr-x"
+    assert mode_string(0o100644) == "-rw-r--r--"
+    assert mode_string(0o120777) == "lrwxrwxrwx"
+    assert mode_string(0o010644) == "prw-r--r--"
+    assert mode_string(0o140755) == "srwxr-xr-x"
+    assert mode_string(0o060640) == "brw-r-----"
+    assert mode_string(0o020600) == "crw-------"
+    assert mode_string(0o104755) == "-rwsr-xr-x"
+    assert mode_string(0o102755) == "-rwxr-sr-x"
+    assert mode_string(0o041777) == "drwxrwxrwt"
+    assert mode_string(0o041776) == "drwxrwxrwT"
+    assert mode_string(0) == "?---------"
+}
+
+test "classify suffixes" {
+    assert classify_suffix(std.sys.FileKind.Dir, .None) == "/"
+    assert classify_suffix(std.sys.FileKind.Symlink, .None) == "@"
+    assert classify_suffix(std.sys.FileKind.File, .None) == ""
+    assert classify_suffix(std.sys.FileKind.Other, .None) == ""
+    assert classify_suffix(std.sys.FileKind.File, .Some(0o100755)) == "*"
+    assert classify_suffix(std.sys.FileKind.File, .Some(0o100644)) == ""
+    assert classify_suffix(std.sys.FileKind.Other, .Some(0o010644)) == "|"
+    assert classify_suffix(std.sys.FileKind.Other, .Some(0o140755)) == "="
+    assert classify_suffix(std.sys.FileKind.Dir, .Some(0o040755)) == "/"
+    assert classify_suffix(std.sys.FileKind.Symlink, .Some(0o120777)) == "@"
+}
+
+test "summary wording" {
+    assert summary(Stats { dirs: 0, files: 0 }) == "0 directories, 0 files"
+    assert summary(Stats { dirs: 1, files: 1 }) == "1 directory, 1 file"
+    assert summary(Stats { dirs: 2, files: 3 }) == "2 directories, 3 files"
+    assert dirs_summary(Stats { dirs: 1 }) == "1 directory"
+    assert dirs_summary(Stats { dirs: 4 }) == "4 directories"
+}
+
+test "glob literals" {
+    assert glob_match("abc", "abc")
+    assert !glob_match("abc", "abd")
+    assert glob_match("*", "")
+    assert glob_match("*", "anything")
+    assert glob_match("*.txt", "notes.txt")
+    assert !glob_match("*.txt", "notes.md")
+    assert glob_match("a*b*c", "aXbYc")
+    assert glob_match("a?c", "abc")
+    assert !glob_match("a?c", "ac")
+}
+
+test "glob classes" {
+    assert glob_match("[abc]", "b")
+    assert !glob_match("[abc]", "d")
+    assert glob_match("[a-z]", "q")
+    assert !glob_match("[a-z]", "Q")
+    assert glob_match("[!abc]", "d")
+    assert !glob_match("[!abc]", "a")
+    assert glob_match("[^abc]", "d")
+    assert !glob_match("[^abc]", "b")
+    assert glob_match("file[0-9].log", "file7.log")
+    assert !glob_match("file[0-9].log", "fileX.log")
+}
+
+test "glob unterminated bracket is literal" {
+    assert glob_match("[abc", "[abc")
+    assert !glob_match("[abc", "a")
+    assert glob_match("a[b", "a[b")
+}
+
+test "glob pathological stars stay fast" {
+    let long_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let long_ab = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab"
+    assert !glob_match("*a*a*a*a*b", long_a)
+    assert glob_match("*a*a*a*a*b", long_ab)
+}
