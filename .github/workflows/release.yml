@@ -29,11 +29,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang
 
-      - name: Install Blood 0.0.23
-        run: |
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh --version 0.0.23
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      # Older tags predate the package.blood toolchain pin.
+      - name: Setup Blood
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.25
+        with:
+          version: "0.0.25"
 
       - name: Build
         run: blood build btree.main -o btree --release
