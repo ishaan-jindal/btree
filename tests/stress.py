@@ -6,12 +6,16 @@ times both on a wide tree, and probes deep recursion.
 
 Usage:
     python3 tests/stress.py [--runs 7] [--wide 20000] [--mixed-files 20000] [--quick]
+                            [--json-out PATH] [--tag TAG] [--date YYYY-MM-DD]
+                            [--label TEXT]
 
 Requires GNU tree on PATH and a built ./btree at the repository root.
 """
 
 import argparse
+import json
 import os
+import platform
 import random
 import re
 import shutil
@@ -54,6 +58,9 @@ BENCH_CASES = [
     ("human", ["-h"]),
     ("level 1", ["-L", "1"]),
     ("dirs only", ["-d"]),
+    ("permissions", ["-p"]),
+    ("classify", ["-F"]),
+    ("quote", ["-Q"]),
 ]
 
 NBSP_AND_SIZE_PAD = re.compile(r"\[ *([^\[\]]*?) *\]")
@@ -148,9 +155,26 @@ def time_once(cmd) -> float:
     return elapsed
 
 
-def bench(btree: str, wide: Path, runs: int) -> None:
+def stats_ms(samples: list[float]) -> dict:
+    return {
+        "median": round(statistics.median(samples) * 1000, 3),
+        "min": round(min(samples) * 1000, 3),
+        "max": round(max(samples) * 1000, 3),
+    }
+
+
+def stats_kib(samples: list[int]) -> dict:
+    return {
+        "median": round(float(statistics.median(samples)), 3),
+        "min": round(float(min(samples)), 3),
+        "max": round(float(max(samples)), 3),
+    }
+
+
+def bench(btree: str, wide: Path, runs: int) -> list[dict]:
     print(f"\nwall time on {wide} ({runs} runs per side, interleaved)")
     print(f"{'case':<10} {'btree':>12} {'tree':>12} {'ratio':>7}")
+    rows = []
     for name, args in BENCH_CASES:
         b_cmd = [btree, "--noreport", *args, str(wide)]
         t_cmd = ["tree", "--noreport", *args, str(wide)]
@@ -169,6 +193,15 @@ def bench(btree: str, wide: Path, runs: int) -> None:
             f"{'':<10} range {min(b_times) * 1000:.1f}-{max(b_times) * 1000:.1f} ms"
             f"      range {min(t_times) * 1000:.1f}-{max(t_times) * 1000:.1f} ms"
         )
+        rows.append(
+            {
+                "case": name,
+                "args": list(args),
+                "btree_ms": stats_ms(b_times),
+                "tree_ms": stats_ms(t_times),
+            }
+        )
+    return rows
 
 
 def peak_rss_once(cmd) -> int:
@@ -190,15 +223,18 @@ def peak_rss_once(cmd) -> int:
     return peak
 
 
-def memory(btree: str, wide: Path, runs: int = 3) -> None:
+def memory(btree: str, wide: Path, runs: int = 3) -> dict:
     b_cmd = [btree, "--noreport", str(wide)]
     t_cmd = ["tree", "--noreport", str(wide)]
     print(f"\npeak RSS on {wide} ({runs} runs)")
+    stats = {}
     for label, cmd in (("btree", b_cmd), ("tree", t_cmd)):
         vals = [peak_rss_once(cmd) for _ in range(runs)]
         print(
             f"  {label:<6} {statistics.median(vals) / 1024:>7.1f} MiB   range {min(vals) / 1024:.1f}-{max(vals) / 1024:.1f}"
         )
+        stats[label] = stats_kib(vals)
+    return stats
 
 
 def deep_probe(btree: str, root: Path, depths: list[int]) -> int:
@@ -229,6 +265,10 @@ def main() -> int:
     ap.add_argument("--mixed-files", type=int, default=20000)
     ap.add_argument("--mixed-dirs", type=int, default=800)
     ap.add_argument("--quick", action="store_true", help="smaller fixtures, three runs")
+    ap.add_argument("--json-out", type=Path, help="write machine-readable results here")
+    ap.add_argument("--tag", help="release tag recorded in JSON")
+    ap.add_argument("--date", help="date recorded in JSON (YYYY-MM-DD)")
+    ap.add_argument("--label", help="environment label recorded in JSON")
     args = ap.parse_args()
     if args.quick:
         args.runs, args.wide, args.mixed_files, args.mixed_dirs = 3, 2000, 2000, 80
@@ -248,12 +288,41 @@ def main() -> int:
     try:
         mixed = make_mixed(home, args.mixed_dirs, args.mixed_files)
         wide = make_wide(home, args.wide)
-        bad = correctness(btree, mixed)
-        bench(btree, wide, args.runs)
-        memory(btree, wide)
-        bad += deep_probe(btree, home, [500, 1000, 1500])
-        print(f"\n{'FAIL' if bad else 'PASS'}: {bad} problem(s)")
-        return 1 if bad else 0
+        total_bad = correctness(btree, mixed)
+        speed = bench(btree, wide, args.runs)
+        memory_kib = memory(btree, wide)
+        depths = [500, 1000, 1500]
+        total_bad += deep_probe(btree, home, depths)
+        print(f"\n{'FAIL' if total_bad else 'PASS'}: {total_bad} problem(s)")
+        if args.json_out:
+            result = {
+                "schema": 1,
+                "tag": args.tag,
+                "date": args.date,
+                "label": args.label,
+                "environment": {
+                    "platform": platform.platform(),
+                    "cpu_count": os.cpu_count(),
+                },
+                "fixture": {
+                    "wide_files": args.wide,
+                    "mixed_files": args.mixed_files,
+                    "mixed_dirs": args.mixed_dirs,
+                },
+                "runs": args.runs,
+                "correctness": {
+                    "flag_cases": len(CASES),
+                    "deep_probes": len(depths),
+                    "failed": total_bad,
+                },
+                "speed": speed,
+                "memory_kib": memory_kib,
+            }
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            with args.json_out.open("w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2)
+                f.write("\n")
+        return 1 if total_bad else 0
     finally:
         shutil.rmtree(home, ignore_errors=True)
 
