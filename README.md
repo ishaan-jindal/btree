@@ -1,5 +1,7 @@
 # btree
 
+[![BloodPkg](https://bloodpkg.org/badge/ishaan-jindal/btree.svg)](https://bloodpkg.org/pkg/ishaan-jindal/btree/)
+
 [![CI](https://github.com/ishaan-jindal/btree/actions/workflows/ci.yml/badge.svg)](https://github.com/ishaan-jindal/btree/actions/workflows/ci.yml)
 [![AUR](https://img.shields.io/aur/version/btree.svg)](https://aur.archlinux.org/packages/btree)
 
